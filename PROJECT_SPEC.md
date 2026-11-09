@@ -531,7 +531,11 @@ the friend to a class, under a toast saying an unpaid membership had been
 created. So `bookMember` refuses, and staff recreate a free membership on the
 memberships screen on purpose. `memberships_unpaid_owes_something` still stands for that screen -
 `CHECK (paid_on IS NOT NULL OR amount_cents > 0)` - because a row owing zero
-that nobody has paid is not a state worth being able to write.
+that nobody has paid is not a state worth being able to write. Staff are not
+asked for the date: a free period saved without one is stored as paid today,
+on the web form and from the phone alike. The date stays in the database only:
+the form hides the field for a free period and sends back the stored date, and
+the lists show Δωρεάν in its place.
 
 **`recorded_by` exists exactly when `paid_on` does.** It means the admin who
 took the money, so an unpaid row has none, and whoever settles it later gets

@@ -104,7 +104,9 @@ export default async function MembershipsPage({
                     </span>
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
-                    {ms.paid_on ? (
+                    {ms.amount_cents === 0 ? (
+                      <span className="text-muted-foreground">Δωρεάν</span>
+                    ) : ms.paid_on ? (
                       formatDate(ms.paid_on)
                     ) : (
                       <span className="text-muted-foreground">Απλήρωτη</span>

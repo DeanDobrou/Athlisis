@@ -471,10 +471,6 @@ function parseFields(get: Fields): ParsedMembership | Required<FormError> {
     return { field: "paid_on", error: "Δώσε υπαρκτή ημερομηνία πληρωμής ή καθάρισέ τη αν είναι ανεξόφλητη." };
   }
 
-  if (amountCents === 0 && !paidOn) {
-    return { field: "paid_on", error: "Μια δωρεάν περίοδος δεν έχει τίποτα να εισπραχθεί. Όρισε ημερομηνία πληρωμής." };
-  }
-
   return {
     userId,
     planId,
@@ -482,7 +478,8 @@ function parseFields(get: Fields): ParsedMembership | Required<FormError> {
     startsOn,
     amountCents,
     method,
-    paidOn: paidOn || null,
+    // A free period with no date is saved as paid today.
+    paidOn: paidOn || (amountCents === 0 ? todayInGym() : null),
   };
 }
 

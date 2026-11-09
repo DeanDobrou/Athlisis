@@ -316,6 +316,18 @@ await run(async () => {
       "error" in missing && !missing.field,
       "an unknown membership is refused",
     );
+
+    const granted = await patch({ plan_id: String(free) });
+    const pass = await detail();
+    check(
+      !("error" in granted) &&
+        pass?.amount_cents === 0 &&
+        pass.paid_on === today &&
+        pass.state === "scheduled" &&
+        pass.visits_remaining === null &&
+        pass.recorded_by === String(staff),
+      "switching an unpaid one to a free plan needs no pay date and saves it as paid today",
+    );
   }
 
   // ----- a booking's membership is its member's (migration 002) --------

@@ -31,7 +31,7 @@ import {
 } from "@/lib/enums";
 import { formatDate, todayInGym } from "@/lib/gym-time";
 import type { Member } from "@/lib/members";
-import { formatCents } from "@/lib/money";
+import { formatCents, parsePriceToCents } from "@/lib/money";
 import type { Membership } from "@/lib/memberships";
 import type { Plan } from "@/lib/plans";
 import { cn, fold, guarded } from "@/lib/utils";
@@ -91,6 +91,7 @@ export function MembershipForm({
   const plan = plans.find((p) => p.id === planId);
   const planItems = Object.fromEntries(plans.map((p) => [p.id, p.name]));
   const end = plan ? periodEnd(startsOn, plan.billing_interval) : null;
+  const free = parsePriceToCents(amount) === 0;
 
   return (
     <ActionForm
@@ -138,22 +139,32 @@ export function MembershipForm({
             onChange={(e) => setAmount(e.target.value)}
             required
           />
-        </FormField>
-        <div className="grid content-start gap-2">
-          <DateField
-            name="paid_on"
-            label="Πληρώθηκε"
-            placeholder="Απλήρωτη"
-            clearLabel="Απλήρωτη"
-            defaultValue={paidOn}
-            onChange={setPaidOn}
-          />
-          {paidOn === "" && (
+          {free && (
             <p className="text-muted-foreground text-xs">
-              Χωρίς ημερομηνία πληρωμής εμφανίζεται ως Ανεξόφλητη.
+              Δωρεάν περίοδος: δεν έχει πληρωμή.
             </p>
           )}
-        </div>
+        </FormField>
+        {free ? (
+          // Keeps the stored date; the server fills in today when there is none.
+          <input type="hidden" name="paid_on" value={paidOn} />
+        ) : (
+          <div className="grid content-start gap-2">
+            <DateField
+              name="paid_on"
+              label="Πληρώθηκε"
+              placeholder="Απλήρωτη"
+              clearLabel="Απλήρωτη"
+              defaultValue={paidOn}
+              onChange={setPaidOn}
+            />
+            {paidOn === "" && (
+              <p className="text-muted-foreground text-xs">
+                Χωρίς ημερομηνία πληρωμής εμφανίζεται ως Ανεξόφλητη.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <ChoiceRow
