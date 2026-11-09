@@ -2,7 +2,7 @@ import "server-only";
 
 import type { PoolClient } from "pg";
 
-import { visitsAfterEdit } from "@/lib/bookings";
+import { HOLDS_A_PLACE, lockMemberOf, visitsAfterEdit } from "@/lib/bookings";
 import {
   db,
   greekFold,
@@ -21,8 +21,8 @@ import {
   type MembershipStatus,
   type PaymentMethod,
 } from "@/lib/enums";
-import { formatDate, isRealDate } from "@/lib/gym-time";
-import { parsePriceToCents } from "@/lib/money";
+import { formatDate, isRealDate, todayInGym } from "@/lib/gym-time";
+import { formatCents, parsePriceToCents } from "@/lib/money";
 import { type Fields, type FormError, parseId } from "@/lib/utils";
 
 export type Membership = {
@@ -223,6 +223,47 @@ export async function getMembership(rawId: string): Promise<Membership | null> {
      FROM memberships m
      JOIN plans p ON p.id = m.plan_id
      JOIN users u ON u.id = m.user_id
+     WHERE m.id = $1`,
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+export type MembershipDetail = Membership & {
+  plan_visits: number | null;
+  recorded_by: string | null;
+  recorded_by_name: string | null;
+  bookings_held: number;
+  first_booking: { day: string; start_time: string } | null;
+};
+
+/**
+ * One membership as the phone's Συνδρομή sheet shows it: the plan's own visit
+ * count, who took the money, how many bookings hold a place on it, and the
+ * first of them, the class that opened an unpaid one.
+ */
+export async function getMembershipDetail(
+  id: number,
+  runner: Queryable = db(),
+): Promise<MembershipDetail | null> {
+  const { rows } = await runner.query<MembershipDetail>(
+    `SELECT ${COLUMNS}, p.visits AS plan_visits, m.recorded_by,
+            r.first_name || ' ' || r.last_name AS recorded_by_name,
+            (SELECT count(*)::int FROM bookings b
+             WHERE b.membership_id = m.id
+               AND b.status IN ${HOLDS_A_PLACE}) AS bookings_held,
+            (SELECT json_build_object(
+                      'day', to_char(s.starts_at, 'YYYY-MM-DD'),
+                      'start_time', to_char(s.starts_at, 'HH24:MI'))
+             FROM bookings b
+             JOIN class_sessions s ON s.id = b.class_session_id
+             WHERE b.membership_id = m.id AND b.status IN ${HOLDS_A_PLACE}
+             ORDER BY b.booked_at, b.id
+             LIMIT 1) AS first_booking
+     FROM memberships m
+     JOIN plans p ON p.id = m.plan_id
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN users r ON r.id = m.recorded_by
      WHERE m.id = $1`,
     [id],
   );
@@ -600,4 +641,79 @@ export async function updateMembership(
   }
   if (rowCount === 0) return { error: "Άγνωστη συνδρομή." };
   return { userId: f.userId, previousUserId: was.user_id };
+}
+
+/**
+ * Saves what the phone sent and keeps the rest as stored: plan_id, status,
+ * starts_on, amount and method as the web form takes them, and `paid` true to
+ * collect today or false to undo that. A new plan sent without an amount takes
+ * its price, as choosing it does on the web. `client` must already be inside a
+ * transaction.
+ */
+export async function patchMembership(
+  client: PoolClient,
+  id: number,
+  patch: Record<string, unknown>,
+  adminId: number,
+): Promise<FormError | { userId: number; previousUserId: string }> {
+  const { paid } = patch;
+  if (paid !== undefined && typeof paid !== "boolean") {
+    return { field: "paid", error: "Μη έγκυρο αίτημα." };
+  }
+
+  // Read under the member lock, so what was not sent is what is stored now.
+  if ((await lockMemberOf(client, "memberships", id)) === null) {
+    return { error: "Άγνωστη συνδρομή." };
+  }
+  const { rows } = await client.query<{
+    user_id: string;
+    plan_id: string;
+    status: string;
+    starts_on: string;
+    amount_cents: number;
+    method: string;
+    paid_on: string | null;
+  }>(
+    `SELECT user_id, plan_id, status,
+            to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+            amount_cents, method,
+            to_char(paid_on, 'YYYY-MM-DD') AS paid_on
+     FROM memberships WHERE id = $1 FOR UPDATE`,
+    [id],
+  );
+  if (rows.length === 0) return { error: "Άγνωστη συνδρομή." };
+  const was = rows[0];
+  if (paid === true && was.paid_on) {
+    return { error: `Η συνδρομή εξοφλήθηκε ήδη στις ${formatDate(was.paid_on)}.` };
+  }
+
+  const sent = (key: string) => {
+    const v = patch[key];
+    return v === undefined ? undefined : typeof v === "string" ? v : "";
+  };
+  const planId = sent("plan_id");
+  const newPlan =
+    planId !== undefined && planId.trim() !== was.plan_id
+      ? parseId(planId.trim())
+      : null;
+  const price =
+    newPlan === null
+      ? undefined
+      : (
+          await client.query<{ price_cents: number }>(
+            "SELECT price_cents FROM plans WHERE id = $1",
+            [newPlan],
+          )
+        ).rows[0]?.price_cents;
+
+  const fields: Record<string, string> = {
+    user_id: was.user_id,
+    plan_id: planId ?? was.plan_id,
+    status: sent("status") ?? was.status,
+    starts_on: sent("starts_on") ?? was.starts_on,
+    amount: sent("amount") ?? formatCents(price ?? was.amount_cents),
+    method: sent("method") ?? was.method,
+    paid_on: paid === true ? todayInGym() : paid === false ? "" : (was.paid_on ?? ""),
+  };
+  return updateMembership(client, id, (key) => fields[key] ?? "", adminId);
 }

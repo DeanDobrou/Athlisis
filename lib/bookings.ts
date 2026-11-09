@@ -36,7 +36,7 @@ export const MEMBER_CHECK_IN_OPENS_MINUTES = 10;
 type Refused = { ok: false; error: string };
 
 /** The member lock for whoever a row belongs to; only the member row is locked. */
-async function lockMemberOf(
+export async function lockMemberOf(
   client: PoolClient,
   table: "bookings" | "memberships",
   id: number,

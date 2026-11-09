@@ -23,11 +23,14 @@ const { cancelBooking, visitsAfterEdit, voidUnpaidMembership } = await import(
 );
 const {
   findOverlap,
+  getMembershipDetail,
   memberHistory,
   memberMemberships,
   membershipState,
+  patchMembership,
   updateMembership,
 } = await import("@/lib/memberships");
+const { formatDate, todayInGym } = await import("@/lib/gym-time");
 
 await run(async () => {
   const pack1 = await plan(1, 1000);
@@ -209,6 +212,109 @@ await run(async () => {
     check(
       !("error" in saved) && (await visitsOf(m)) === 10,
       "saving the edit form with the field untouched keeps the visits the database has",
+    );
+  }
+
+  // ----- the phone's Συνδρομή sheet ------------------------------------
+  {
+    const staff = await user("sheet-staff");
+    const p = await promise("sheet", THU);
+    const detail = () => getMembershipDetail(p.membershipId, client);
+    const patch = (body: Record<string, unknown>) =>
+      patchMembership(client, p.membershipId, body, staff);
+    const today = todayInGym();
+
+    const opened = await detail();
+    check(
+      opened?.state === "unpaid" &&
+        opened.plan_visits === 12 &&
+        opened.visits_remaining === 11 &&
+        opened.bookings_held === 1 &&
+        opened.first_booking?.day === THU &&
+        opened.first_booking.start_time === "18:00" &&
+        opened.recorded_by === null,
+      "the sheet shows an unpaid membership with the class that opened it",
+    );
+    const quiet = await getMembershipDetail(
+      await membership(await user("sheet-quiet"), pack5, 5),
+      client,
+    );
+    check(
+      quiet?.bookings_held === 0 && quiet.first_booking === null,
+      "and one with no bookings has no first class",
+    );
+
+    const switched = await patch({ plan_id: String(pack5) });
+    const five = await detail();
+    check(
+      !("error" in switched) &&
+        five?.plan_id === String(pack5) &&
+        five.amount_cents === 3000 &&
+        five.visits_remaining === 4 &&
+        five.paid_on === null,
+      "switching plan takes its price and its visits less the booking, and leaves it unpaid",
+    );
+    await patch({ plan_id: String(pack12), amount: "55" });
+    check(
+      (await detail())?.amount_cents === 5500,
+      "an amount sent with the plan wins over its price",
+    );
+
+    const collected = await patch({ paid: true, method: "pos_terminal" });
+    const paid = await detail();
+    check(
+      !("error" in collected) &&
+        paid?.paid_on === today &&
+        paid.method === "pos_terminal" &&
+        paid.recorded_by === String(staff) &&
+        paid.recorded_by_name === "Check sheet-staff" &&
+        paid.amount_cents === 5500 &&
+        paid.visits_remaining === 11,
+      "paid true collects today, by the admin, with the method sent",
+    );
+    const twice = await patch({ paid: true });
+    check(
+      "error" in twice &&
+        !twice.field &&
+        twice.error.includes(formatDate(today)) &&
+        (await detail())?.paid_on === today,
+      "collecting it again is refused with the day it was paid",
+    );
+
+    await patch({ status: "inactive" });
+    const kept = await detail();
+    check(
+      kept?.status === "inactive" &&
+        kept.paid_on === today &&
+        kept.method === "pos_terminal" &&
+        kept.amount_cents === 5500 &&
+        kept.visits_remaining === 11 &&
+        kept.recorded_by === String(staff),
+      "a field not sent keeps what is stored",
+    );
+
+    await patch({ status: "active", paid: false });
+    const undone = await detail();
+    check(
+      undone?.state === "unpaid" &&
+        undone.paid_on === null &&
+        undone.recorded_by === null,
+      "paid false undoes the collection",
+    );
+
+    const badPaid = await patch({ paid: "yes" });
+    const badAmount = await patch({ amount: 60 });
+    check(
+      "error" in badPaid &&
+        badPaid.field === "paid" &&
+        "error" in badAmount &&
+        badAmount.field === "amount",
+      "a paid that is not true or false, or an amount that is not text, is refused under its field",
+    );
+    const missing = await patchMembership(client, 0, { paid: true }, staff);
+    check(
+      "error" in missing && !missing.field,
+      "an unknown membership is refused",
     );
   }
 

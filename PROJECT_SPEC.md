@@ -380,6 +380,13 @@ functions and refuses the same way. The membership writes, like the booking
 ones, take a client already inside a transaction, so a check can roll them
 back and a caller can make a membership and a booking in one transaction.
 
+The phone saves a membership through `patchMembership()`, which sends only the
+fields that changed. The rest are read under the member lock and saved
+unchanged through `updateMembership()`, so a sheet left open cannot undo a
+payment taken on the web in the meantime. `paid: true` collects today and is
+refused if the membership is already paid, so the money cannot be taken twice
+or moved into a different month; `paid: false` undoes a collection.
+
 ### How booking is enforced
 
 All of it lives in `lib/bookings.ts` - `bookMember`, `cancelBooking`,
@@ -937,6 +944,7 @@ Cloudflare.
 | `lib/rate-limit.ts` | in-memory login throttle | done |
 | `lib/api.ts` | the API routes' shared replies: `fail`, `signedOut`, `throttled`, `jsonBody`; `requireAdminApi`, the gate for every route under `/api/admin` (401 signed out, 403 not an admin), which `check:auth` fails any handler there for skipping; `refused`, a lib refusal as 400 when it names a field and 409 when it does not | done |
 | `app/api/admin/today/route.ts` | the phone's Σήμερα, from `adminToday()` in `lib/dashboard.ts`: who is booked today on an unpaid membership, and today's classes as upcoming (the running one marked `is_now`) and finished (newest first), each with who is booked and who is on an unpaid membership; checked by `npm run check:dashboard` | done |
+| `app/api/admin/memberships/[id]/route.ts` | the phone's Συνδρομή sheet: `GET` is `getMembershipDetail()` (the plan's visit count, who collected, the bookings holding a place and the first of them) with every plan to switch to; `PATCH` is `patchMembership()` (only the fields sent, `paid` to collect or undo, a new plan sent without an amount takes its price) and replies like `GET`; `DELETE` is `voidUnpaidMembership()`; checked by `npm run check:memberships` | done |
 | `proxy.ts` | optimistic route guard (Next 16 renamed `middleware`) | done |
 | `app/actions/auth.ts` | `login` / `logout` Server Actions | done |
 | `lib/members.ts` | member queries and writes: create, update, delete with its guards, welcome email, the admin's own profile | done |
