@@ -456,9 +456,9 @@ can actually have. Nobody pays first and trains three days later.
 
 **The rule: booking with no coverage creates the next membership, unpaid.**
 
-A member out of visits taps a class. The app tells them plainly that they are
-out, that they may book this one, and that they will pay when they arrive. On
-confirm, one transaction writes two rows: a new membership on the plan they
+A member out of visits taps a class and it is booked, with no question asked:
+the app only tells them a payment is pending if they try to book again before
+it is settled. One transaction writes two rows: a new membership on the plan they
 last held, priced from that plan with `paid_on` left NULL, and the booking,
 consuming one visit from it. The membership starts on the class's own day, so
 it always covers the class it was made for, however far ahead that is. If

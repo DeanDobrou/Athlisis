@@ -130,18 +130,18 @@ export type BookingResult =
       membershipId: string;
       createdMembership: boolean;
     }
-  | (Refused & { confirmUnpaidCents?: number });
+  | Refused;
 
 /**
  * Books a member into a class. `asMember` is set when members book themselves
- * from the app: they cannot book a class that has started, and with no
- * coverage they are refused with the price until they confirm.
+ * from the app: they cannot book a class that has started, and refusals are
+ * worded for them.
  */
 export async function bookMember(
   client: PoolClient,
   userId: number,
   sessionId: number,
-  asMember?: { confirmUnpaid: boolean },
+  asMember = false,
 ): Promise<BookingResult> {
   const say = (staff: string, member: string) => (asMember ? member : staff);
 
@@ -196,7 +196,7 @@ export async function bookMember(
         ok: false,
         error: say(
           "Το μέλος χρωστάει για συνδρομή. Νέα κράτηση μόλις πληρώσει.",
-          "Έχεις ανεξόφλητη συνδρομή. Νέα κράτηση γίνεται αφού την πληρώσεις.",
+          "Εκκρεμεί η πληρωμή της συνδρομής σου. Μόλις τακτοποιηθεί, θα μπορείς να κλείσεις ξανά θέση.",
         ),
       };
     }
@@ -208,7 +208,7 @@ export async function bookMember(
     sessionId,
     session,
     null,
-    asMember !== undefined,
+    asMember,
   );
   if (refused) return refused;
 
@@ -256,14 +256,6 @@ export async function bookMember(
           `Το μέλος δεν έχει κάλυψη εκείνη την ημέρα και μια νέα συνδρομή θα επικαλυπτόταν με τη ${describeOverlap(clash)}. Διόρθωσε πρώτα την έναρξή της.`,
           "Δεν έχεις κάλυψη αυτή την ημέρα, και μια νέα συνδρομή θα επικαλυπτόταν με την τρέχουσα.",
         ),
-      };
-    }
-
-    if (asMember && !asMember.confirmUnpaid) {
-      return {
-        ok: false,
-        error: `Δεν έχεις κάλυψη για αυτό το μάθημα. Αν κλείσεις θέση, ξεκινά νέα συνδρομή και θα χρωστάς ${formatMoney(last[0].price_cents)}.`,
-        confirmUnpaidCents: last[0].price_cents,
       };
     }
 

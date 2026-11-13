@@ -535,7 +535,7 @@ await run(async () => {
     const started = await at("now() - interval '30 minutes'");
     const soon = await at("now() + interval '30 minutes'");
     const later = await at("now() + interval '1 day'");
-    const app = { confirmUnpaid: false };
+    const app = true;
 
     const walker = await covered("app-walker");
     const tooLate = await bookMember(client, walker, started, app);
@@ -589,20 +589,15 @@ await run(async () => {
 
     const promiser = await user("app-promiser");
     await membership(promiser, pack12, 0, "2020-01-01");
-    const asked = await bookMember(client, promiser, later, app);
+    const promised = await bookMember(client, promiser, later, app);
     check(
-      !asked.ok &&
-        asked.confirmUnpaidCents === 6000 &&
-        (await count("FROM memberships WHERE user_id = $1", [promiser])) === 1 &&
-        (await count("FROM bookings WHERE user_id = $1", [promiser])) === 0,
-      "with no coverage a member is asked to confirm the price first, and nothing is written",
+      promised.ok && promised.createdMembership,
+      "with no coverage a member books at once, on a new unpaid membership",
     );
-    const confirmed = await bookMember(client, promiser, later, {
-      confirmUnpaid: true,
-    });
+    const gated = await bookMember(client, promiser, soon, app);
     check(
-      confirmed.ok && confirmed.createdMembership,
-      "confirming books the class on a new unpaid membership",
+      !gated.ok && gated.error.startsWith("Εκκρεμεί"),
+      "and while it is unpaid, the next booking is refused in the member's wording",
     );
 
     const twice = await covered("app-twice");
