@@ -386,7 +386,7 @@ await run(async () => {
 
     const inWeek = await session(WED);
     await booked(paying, inWeek);
-    await booked(owing, inWeek);
+    const promised = await booked(owing, inWeek);
     await booked(paying, await session("2031-03-10"));
     const left = await booked(leaver, await session(THU));
     await cancelBooking(client, left.bookingId);
@@ -404,6 +404,12 @@ await run(async () => {
     check(
       flag(owing) === true && flag(paying) === false,
       "and flag who is booked on an unpaid membership",
+    );
+    const owed = mine.find((w) => Number(w.user_id) === owing);
+    check(
+      Number(owed?.membership_id) === promised.membershipId &&
+        owed?.plan_name === "check plan",
+      "and carry the membership paying for each booking, with its plan",
     );
   }
 

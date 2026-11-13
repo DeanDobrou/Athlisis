@@ -220,6 +220,8 @@ export type WeekBooking = {
   user_id: string;
   member_name: string;
   status: BookingStatus;
+  membership_id: string;
+  plan_name: string;
   unpaid: boolean;
 };
 
@@ -231,13 +233,14 @@ export type WeekBooking = {
  */
 const BOOKING_COLUMNS = `b.id, b.class_session_id AS session_id, b.user_id,
   u.first_name || ' ' || u.last_name AS member_name,
-  b.status,
+  b.status, b.membership_id, p.name AS plan_name,
   (${membershipState("m")}) = 'unpaid' AS unpaid`;
 
 const BOOKING_FROM = `FROM bookings b
   JOIN class_sessions s ON s.id = b.class_session_id
   JOIN users u ON u.id = b.user_id
-  JOIN memberships m ON m.id = b.membership_id`;
+  JOIN memberships m ON m.id = b.membership_id
+  JOIN plans p ON p.id = m.plan_id`;
 
 /**
  * Every booking holding a place in the same Monday to Friday week as
