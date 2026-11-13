@@ -24,6 +24,7 @@ import {
 } from "./fixtures.mts";
 
 const {
+  bookingCandidates,
   bookMember,
   cancelBooking,
   cancelSession,
@@ -204,6 +205,7 @@ await run(async () => {
     check(
       last.ok &&
         last.unpaidLeftCents === 6000 &&
+        Number(last.membershipId) === promised.membershipId &&
         (await count("FROM memberships WHERE id = $1", [promised.membershipId])) === 1,
       "cancelling the last one reports the unpaid membership left behind, and leaves it for staff",
     );
@@ -410,6 +412,91 @@ await run(async () => {
       Number(owed?.membership_id) === promised.membershipId &&
         owed?.plan_name === "check plan",
       "and carry the membership paying for each booking, with its plan",
+    );
+  }
+
+  // ----- who can be added to a class -----------------------------------
+  {
+    const cls = await session(WED);
+    const cand = (tag: string) => user(`cand-${tag}`);
+
+    const covered = await cand("covered");
+    await unlimitedMarch(covered);
+    const inIt = await cand("in-it");
+    await unlimitedMarch(inIt);
+    await booked(inIt, cls);
+    const owing = await cand("owing");
+    await membership(owing, pack12, 0);
+    const promise = await booked(owing, await session(MON));
+    const busy = await cand("busy");
+    await unlimitedMarch(busy);
+    await booked(busy, await session(WED));
+    const never = await cand("never");
+    const friend = await cand("friend");
+    await client.query(
+      "UPDATE memberships SET status = 'inactive' WHERE id = $1",
+      [await membership(friend, free, null)],
+    );
+    const lapsed = await cand("lapsed");
+    await membership(lapsed, pack12, 0);
+    const early = await cand("early");
+    await membership(early, month12, 12, "2031-03-20", "2031-04-20");
+    const gone = await cand("gone");
+    await client.query("UPDATE users SET status = 'inactive' WHERE id = $1", [
+      gone,
+    ]);
+
+    const list = (await bookingCandidates(cls, "cand-", client)) ?? [];
+    const of = (u: number) => list.find((c) => Number(c.user_id) === u);
+    check(
+      of(covered)?.status === "ok" &&
+        of(inIt)?.status === "booked" &&
+        of(busy)?.status === "same_day" &&
+        of(never)?.status === "never" &&
+        of(friend)?.status === "free",
+      "the add sheet marks who is covered, already in, busy that day, never had a membership, or last held a free one",
+    );
+    check(
+      of(owing)?.status === "owes" &&
+        Number(of(owing)?.owed?.id) === promise.membershipId &&
+        of(owing)?.owed?.amount_cents === 6000,
+      "a member who owes shows the membership to collect first",
+    );
+    check(
+      of(lapsed)?.status === "no_coverage" &&
+        Number(of(lapsed)?.opens?.id) === pack12 &&
+        of(lapsed)?.opens?.price_cents === 6000 &&
+        of(early)?.status === "overlap" &&
+        Boolean(of(early)?.overlap?.includes("20/03/2031")),
+      "no coverage shows the plan and price it opens, or the period a new one would overlap",
+    );
+    check(
+      list.length === 8 && of(gone) === undefined,
+      "an inactive member is not offered",
+    );
+    const found = await bookingCandidates(cls, "cand-lapsed", client);
+    check(
+      found?.length === 1 && Number(found[0].user_id) === lapsed,
+      "the search narrows the list",
+    );
+    check(
+      (await bookingCandidates(0, "", client)) === null,
+      "an unknown class has no list",
+    );
+
+    const agrees: boolean[] = [];
+    for (const c of list) {
+      const r = await book(Number(c.user_id), cls);
+      const opens = c.status === "no_coverage";
+      agrees.push(
+        r.ok
+          ? (c.status === "ok" || opens) && r.createdMembership === opens
+          : c.status !== "ok" && !opens,
+      );
+    }
+    check(
+      agrees.every(Boolean),
+      "and booking each of them does what the add sheet said",
     );
   }
 

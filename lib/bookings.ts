@@ -2,6 +2,7 @@ import "server-only";
 
 import type { PoolClient } from "pg";
 
+import { db, greekFold, likeLiteral, type Queryable } from "@/lib/db";
 import {
   coversDate,
   describeOverlap,
@@ -34,6 +35,11 @@ export const MEMBER_CANCEL_CUTOFF_MINUTES = 60;
 export const MEMBER_CHECK_IN_OPENS_MINUTES = 10;
 
 type Refused = { ok: false; error: string };
+
+/** Whether membership `m` can pay for a class on `param`: covers it, paid, a visit left. */
+const paysFor = (param: string) =>
+  `(${coversDate(param)} AND m.paid_on IS NOT NULL
+    AND (m.visits_remaining IS NULL OR m.visits_remaining > 0))`;
 
 /** The member lock for whoever a row belongs to; only the member row is locked. */
 export async function lockMemberOf(
@@ -177,9 +183,7 @@ export async function bookMember(
 
   const { rows: covering } = await client.query<{ id: string }>(
     `SELECT m.id FROM memberships m
-     WHERE m.user_id = $1 AND ${coversDate("$2::date")}
-       AND m.paid_on IS NOT NULL
-       AND (m.visits_remaining IS NULL OR m.visits_remaining > 0)
+     WHERE m.user_id = $1 AND ${paysFor("$2::date")}
      ORDER BY m.visits_remaining IS NULL DESC, m.ends_on ASC NULLS LAST, m.id
      LIMIT 1`,
     [userId, day],
@@ -298,13 +302,14 @@ export async function bookMember(
 }
 
 export type CancelResult =
-  | { ok: true; unpaidLeftCents: number | null }
+  | { ok: true; membershipId: string; unpaidLeftCents: number | null }
   | Refused;
 
 /**
- * Returns the visit. `unpaidLeftCents` is set when the membership that paid is
- * unpaid with no booking left on it: a promise nobody is keeping, which the
- * caller reports or voids.
+ * Returns the visit to `membershipId`, the membership that paid.
+ * `unpaidLeftCents` is set when the membership that paid is unpaid with no
+ * booking left on it: a promise nobody is keeping, which the caller reports
+ * or voids.
  *
  * `byMemberId` is set when members cancel from the app: they can cancel only
  * their own bookings, and only until MEMBER_CANCEL_CUTOFF_MINUTES before the
@@ -376,7 +381,112 @@ export async function cancelBooking(
   ) {
     unpaidLeftCents = null;
   }
-  return { ok: true, unpaidLeftCents };
+  return { ok: true, membershipId, unpaidLeftCents };
+}
+
+export type Candidate = {
+  user_id: string;
+  member_name: string;
+  status:
+    | "ok"
+    | "booked"
+    | "owes"
+    | "same_day"
+    | "never"
+    | "free"
+    | "overlap"
+    | "no_coverage";
+  /** owes: the oldest membership still owed, to collect before booking. */
+  owed?: { id: string; amount_cents: number };
+  /** no_coverage: the plan the booking opens, unpaid, at its price. */
+  opens?: { id: string; name: string; price_cents: number };
+  /** overlap: the period a new membership would overlap. */
+  overlap?: string;
+};
+
+/**
+ * Every active member matching `q`, with what bookMember would do for them on
+ * this class, checked in its order. Null for an unknown class.
+ *
+ * shortcut: reads every match at once, plus one overlap query per member
+ * without coverage; page it past a few hundred members.
+ */
+export async function bookingCandidates(
+  sessionId: number,
+  q = "",
+  runner: Queryable = db(),
+): Promise<Candidate[] | null> {
+  const { rows: found } = await runner.query<{ day: string }>(
+    "SELECT to_char(starts_at, 'YYYY-MM-DD') AS day FROM class_sessions WHERE id = $1",
+    [sessionId],
+  );
+  if (found.length === 0) return null;
+  const { day } = found[0];
+
+  const { rows } = await runner.query<{
+    user_id: string;
+    member_name: string;
+    booked_here: boolean;
+    same_day: boolean;
+    covered: boolean;
+    owed: Candidate["owed"] | null;
+    last_plan: Candidate["opens"] | null;
+  }>(
+    `SELECT u.id AS user_id, u.first_name || ' ' || u.last_name AS member_name,
+            EXISTS (SELECT 1 FROM bookings b
+                    WHERE b.user_id = u.id AND b.class_session_id = $1
+                      AND b.status <> 'cancelled') AS booked_here,
+            EXISTS (SELECT 1 FROM bookings b
+                    JOIN class_sessions s ON s.id = b.class_session_id
+                    WHERE b.user_id = u.id AND b.status <> 'cancelled'
+                      AND s.starts_at::date = $2::date) AS same_day,
+            EXISTS (SELECT 1 FROM memberships m
+                    WHERE m.user_id = u.id AND ${paysFor("$2::date")}) AS covered,
+            (SELECT json_build_object('id', m.id::text, 'amount_cents', m.amount_cents)
+             FROM memberships m WHERE m.user_id = u.id AND ${owes()}
+             ORDER BY m.starts_on, m.id LIMIT 1) AS owed,
+            (SELECT json_build_object('id', p.id::text, 'name', p.name,
+                                      'price_cents', p.price_cents)
+             FROM memberships m JOIN plans p ON p.id = m.plan_id
+             WHERE m.user_id = u.id
+             ORDER BY m.starts_on DESC, m.id DESC LIMIT 1) AS last_plan
+     FROM users u
+     WHERE u.status = 'active'
+       AND (${greekFold("u.first_name || ' ' || u.last_name")} ILIKE ${greekFold("$3")} ESCAPE '\\'
+            OR u.email ILIKE $3 ESCAPE '\\')
+     ORDER BY u.last_name, u.first_name, u.id`,
+    [sessionId, day, `%${likeLiteral(q.trim())}%`],
+  );
+
+  const decide = async (
+    r: (typeof rows)[number],
+  ): Promise<Omit<Candidate, "user_id" | "member_name">> => {
+    if (r.booked_here) return { status: "booked" };
+    if (!r.covered && r.owed) return { status: "owes", owed: r.owed };
+    if (r.same_day) return { status: "same_day" };
+    if (r.covered) return { status: "ok" };
+    if (!r.last_plan) return { status: "never" };
+    if (r.last_plan.price_cents === 0) return { status: "free" };
+    const clash = await findOverlap(
+      runner,
+      Number(r.user_id),
+      Number(r.last_plan.id),
+      day,
+    );
+    return clash
+      ? { status: "overlap", overlap: describeOverlap(clash) }
+      : { status: "no_coverage", opens: r.last_plan };
+  };
+
+  const candidates: Candidate[] = [];
+  for (const r of rows) {
+    candidates.push({
+      user_id: r.user_id,
+      member_name: r.member_name,
+      ...(await decide(r)),
+    });
+  }
+  return candidates;
 }
 
 /**

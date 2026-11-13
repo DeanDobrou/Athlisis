@@ -939,7 +939,7 @@ Cloudflare.
 | `db/migrations/003_demo_admin.sql` | the admin `demo@admin.com` | applied |
 | `db/migrations/004_monthly_plan_unlimited.sql` | the 60 euro monthly plan has no visit limit | applied |
 | `lib/db.ts` | single pool, `withTransaction`, `greekFold()` | done |
-| `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8) | done |
+| `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8); `bookingCandidates()`, what booking each member into a class would do, for the phone's add sheet | done |
 | `scripts/check-bookings.mts` | `npm run check:bookings`: every booking rule against the real database, rolled back | done |
 | `scripts/check-memberships.mts` | `npm run check:memberships`: the membership rules the same way; fixtures shared through `scripts/fixtures.mts` | done |
 | `app/(admin)/bookings/page.tsx` | Κρατήσεις: loads the week and renders the board | done |
@@ -960,6 +960,8 @@ Cloudflare.
 | `app/api/admin/memberships/[id]/route.ts` | the phone's Συνδρομή sheet: `GET` is `getMembershipDetail()` (the plan's visit count, who collected, the bookings holding a place and the first of them) with every plan to switch to; `PATCH` is `patchMembership()` (only the fields sent, `paid` to collect or undo, a new plan sent without an amount takes its price) and replies like `GET`; `DELETE` is `voidUnpaidMembership()`; checked by `npm run check:memberships` | done |
 | `app/api/admin/week/route.ts` | the phone's Πρόγραμμα: `listSessionsForWeek()` with `listWeekBookings()` for the week of `?start=` (the schedule's current week without one), each class with who is booked, the plan paying and whether it is unpaid | done |
 | `app/api/admin/sessions/[id]/route.ts` | the phone's Μάθημα: one class from `getSession()` with `listSessionBookings()` | done |
+| `app/api/admin/sessions/[id]/candidates/route.ts` | the phone's add-member sheet: `bookingCandidates()` for `?q=`; checked by `npm run check:bookings`, which books every candidate to prove the status right | done |
+| `app/api/admin/bookings/route.ts`, `app/api/admin/bookings/[id]/route.ts` | `POST` is the staff path of `bookMember()`; `DELETE` is `cancelBooking()`, replying with the membership that paid and what it still owes once nothing is booked on it; `PATCH` is `moveBooking()` | done |
 | `proxy.ts` | optimistic route guard (Next 16 renamed `middleware`) | done |
 | `app/actions/auth.ts` | `login` / `logout` Server Actions | done |
 | `lib/members.ts` | member queries and writes: create, update, delete with its guards, welcome email, the admin's own profile | done |
