@@ -2,7 +2,6 @@ import { fail, signedOut } from "@/lib/api";
 import { requireUser } from "@/lib/auth";
 import { cancelBooking } from "@/lib/bookings";
 import { withTransaction } from "@/lib/db";
-import { formatMoney } from "@/lib/money";
 import { parseId } from "@/lib/utils";
 
 /** Cancels one of the signed-in member's own bookings. */
@@ -21,9 +20,6 @@ export async function DELETE(
   );
   if (!result.ok) return fail(result.error, 409);
 
-  if (result.unpaidLeftCents === null) return Response.json({ ok: true });
-  return Response.json({
-    ok: true,
-    notice: `Η κράτηση ακυρώθηκε. Χρωστάς ακόμη ${formatMoney(result.unpaidLeftCents)} για τη συνδρομή σου, οπότε νέα κράτηση γίνεται αφού την πληρώσεις.`,
-  });
+  // Nothing is left owed to report: a promise this was the only booking on went with it.
+  return Response.json({ ok: true });
 }

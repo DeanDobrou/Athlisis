@@ -308,7 +308,8 @@ export type CancelResult =
  *
  * `byMemberId` is set when members cancel from the app: they can cancel only
  * their own bookings, and only until MEMBER_CANCEL_CUTOFF_MINUTES before the
- * class. Someone else's booking is reported as unknown.
+ * class. Someone else's booking is reported as unknown. Such a promise is
+ * voided here, with its bookings, so the member can book again.
  */
 export async function cancelBooking(
   client: PoolClient,
@@ -365,7 +366,17 @@ export async function cancelBooking(
        )`,
     [membershipId],
   );
-  return { ok: true, unpaidLeftCents: left[0]?.amount_cents ?? null };
+  let unpaidLeftCents: number | null = left[0]?.amount_cents ?? null;
+  // A member who cancels in time takes the promise back with the booking:
+  // nothing was trained on it, and the debt starts when they come.
+  if (
+    unpaidLeftCents !== null &&
+    byMemberId !== undefined &&
+    (await voidUnpaidMembership(client, Number(membershipId))).ok
+  ) {
+    unpaidLeftCents = null;
+  }
+  return { ok: true, unpaidLeftCents };
 }
 
 /**

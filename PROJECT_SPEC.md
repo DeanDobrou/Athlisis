@@ -364,10 +364,19 @@ in or missed has already happened.
 
 When that leaves an unpaid membership with nothing booked on it - the one
 booking made on a promise, cancelled - the membership still blocks every
-booking the member tries. `cancelBooking` reports what is owed on it, and the
-board's toast says so and points to Συνδρομές to void it if it will not be
-paid. It is not voided automatically: staff may have typed that row in, and
-whether it is still owed is a person's call.
+booking the member tries. What happens next depends on who cancelled.
+
+A member cancelling from the app voids it, with its bookings, in the same
+transaction: payment is cash at the visit, so a visit that will not happen
+leaves nothing owed, and the next booking opens a fresh membership on its own
+day. This holds only while no class on it has started; a member who trained
+on the promise, or let the class start without cancelling, still owes. A row
+staff typed in is voided the same way, and the next booking recreates it from
+the plan last held.
+
+Staff cancelling at the desk leaves it: `cancelBooking` reports what is owed,
+and the board's toast says so and points to Συνδρομές to void it if it will
+not be paid, since someone is there to make that call.
 
 ### Where writes live
 

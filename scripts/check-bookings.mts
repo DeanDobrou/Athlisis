@@ -599,6 +599,23 @@ await run(async () => {
       !gated.ok && gated.error.startsWith("Εκκρεμεί"),
       "and while it is unpaid, the next booking is refused in the member's wording",
     );
+    const takenBack = await cancelBooking(
+      client,
+      Number(promised.ok && promised.bookingId),
+      promiser,
+    );
+    check(
+      takenBack.ok &&
+        takenBack.unpaidLeftCents === null &&
+        (await count("FROM memberships WHERE user_id = $1", [promiser])) === 1 &&
+        (await count("FROM bookings WHERE user_id = $1", [promiser])) === 0,
+      "a member cancelling the only booking on a promise takes the promise back with it",
+    );
+    const anew = await bookMember(client, promiser, soon, app);
+    check(
+      anew.ok && anew.createdMembership,
+      "and can book again, on a fresh unpaid membership",
+    );
 
     const twice = await covered("app-twice");
     const at18 = await at("timestamp '2031-12-01 18:00'");
