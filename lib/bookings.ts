@@ -2,7 +2,7 @@ import "server-only";
 
 import type { PoolClient } from "pg";
 
-import { db, greekFold, likeLiteral, type Queryable } from "@/lib/db";
+import { db, likeLiteral, memberSearch, type Queryable } from "@/lib/db";
 import {
   coversDate,
   describeOverlap,
@@ -40,6 +40,10 @@ type Refused = { ok: false; error: string };
 const paysFor = (param: string) =>
   `(${coversDate(param)} AND m.paid_on IS NOT NULL
     AND (m.visits_remaining IS NULL OR m.visits_remaining > 0))`;
+
+/** Which of several memberships a booking takes: unlimited first, then the one ending soonest. */
+export const PAYING_ORDER =
+  "m.visits_remaining IS NULL DESC, m.ends_on ASC NULLS LAST, m.id";
 
 /** The member lock for whoever a row belongs to; only the member row is locked. */
 export async function lockMemberOf(
@@ -184,8 +188,7 @@ export async function bookMember(
   const { rows: covering } = await client.query<{ id: string }>(
     `SELECT m.id FROM memberships m
      WHERE m.user_id = $1 AND ${paysFor("$2::date")}
-     ORDER BY m.visits_remaining IS NULL DESC, m.ends_on ASC NULLS LAST, m.id
-     LIMIT 1`,
+     ORDER BY ${PAYING_ORDER} LIMIT 1`,
     [userId, day],
   );
 
@@ -452,8 +455,7 @@ export async function bookingCandidates(
              ORDER BY m.starts_on DESC, m.id DESC LIMIT 1) AS last_plan
      FROM users u
      WHERE u.status = 'active'
-       AND (${greekFold("u.first_name || ' ' || u.last_name")} ILIKE ${greekFold("$3")} ESCAPE '\\'
-            OR u.email ILIKE $3 ESCAPE '\\')
+       AND ${memberSearch("$3")}
      ORDER BY u.last_name, u.first_name, u.id`,
     [sessionId, day, `%${likeLiteral(q.trim())}%`],
   );

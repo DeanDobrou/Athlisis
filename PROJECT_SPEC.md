@@ -942,6 +942,7 @@ Cloudflare.
 | `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8); `bookingCandidates()`, what booking each member into a class would do, for the phone's add sheet | done |
 | `scripts/check-bookings.mts` | `npm run check:bookings`: every booking rule against the real database, rolled back | done |
 | `scripts/check-memberships.mts` | `npm run check:memberships`: the membership rules the same way; fixtures shared through `scripts/fixtures.mts` | done |
+| `scripts/check-members.mts` | `npm run check:members`: the phone's member list, its summaries and filters, and saving only the fields sent | done |
 | `app/(admin)/bookings/page.tsx` | Κρατήσεις: loads the week and renders the board | done |
 | `components/booking-board.tsx` | the board: drag to move, tap to cancel, `+` to add, Undo | done |
 | `app/(admin)/bookings/[id]/page.tsx` | Παρουσίες: one class's roll call | done |
@@ -962,9 +963,10 @@ Cloudflare.
 | `app/api/admin/sessions/[id]/route.ts` | the phone's Μάθημα: one class from `getSession()` with `listSessionBookings()` | done |
 | `app/api/admin/sessions/[id]/candidates/route.ts` | the phone's add-member sheet: `bookingCandidates()` for `?q=`; checked by `npm run check:bookings`, which books every candidate to prove the status right | done |
 | `app/api/admin/bookings/route.ts`, `app/api/admin/bookings/[id]/route.ts` | `POST` is the staff path of `bookMember()`; `DELETE` is `cancelBooking()`, replying with the membership that paid and what it still owes once nothing is booked on it; `PATCH` is `moveBooking()` | done |
+| `app/api/admin/members/route.ts`, `app/api/admin/members/[id]/route.ts`, `app/api/admin/members/[id]/welcome-email/route.ts` | the phone's Μέλη: `GET` is `adminMembers()` for `?filter=` and `?q=`, `POST` is `createMember()`; one member's `GET` is `getMemberRow()` with `listMembershipsForMember()`, `PATCH` is `patchMember()` in a transaction, which refuses a role or status it does not know, and replies the same way, `DELETE` is `deleteMember()`; `welcome-email` is `resendWelcomeEmail()` | done |
 | `proxy.ts` | optimistic route guard (Next 16 renamed `middleware`) | done |
 | `app/actions/auth.ts` | `login` / `logout` Server Actions | done |
-| `lib/members.ts` | member queries and writes: create, update, delete with its guards, welcome email, the admin's own profile | done |
+| `lib/members.ts` | member queries and writes: create, update, delete with its guards, welcome email, the admin's own profile; for the phone, `adminMembers()` (the Μέλη list with its filters, their counts and each member's coverage summary), `getMemberRow()` (one member the same way) and `patchMember()` (saves only the fields sent) | done |
 | `app/actions/members.ts` | thin Server Actions over `lib/members.ts`, plus re-issuing the admin's cookie after they save their own row | done |
 | `app/(admin)/members/*` | list, view, create, update | done |
 | `app/(admin)/profile/page.tsx` | the logged-in admin edits their own details | done |

@@ -51,6 +51,12 @@ export function greekFold(expr: string): string {
   return `translate(unaccent(${expr}), 'ς', 'σ')`;
 }
 
+/** SQL matching `table`'s full name, Greek folded, or email against the likeLiteral pattern in `param`. */
+export function memberSearch(param: string, table = "u"): string {
+  return `(${greekFold(`${table}.first_name || ' ' || ${table}.last_name`)} ILIKE ${greekFold(param)} ESCAPE '\\'
+    OR ${table}.email ILIKE ${param} ESCAPE '\\')`;
+}
+
 export const PAGE_SIZE = 20;
 
 export type Page<T> = {

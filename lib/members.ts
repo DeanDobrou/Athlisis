@@ -1,11 +1,13 @@
 import "server-only";
 
 import { endsSessions, type Role } from "@/lib/auth";
+import { HOLDS_A_PLACE, PAYING_ORDER } from "@/lib/bookings";
+import { listQuiet } from "@/lib/dashboard";
 import {
   db,
-  greekFold,
   hasPgCode,
   likeLiteral,
+  memberSearch,
   type Page,
   paginate,
   type Queryable,
@@ -14,7 +16,7 @@ import {
 import { escapeHtml, gymName, sendEmail } from "@/lib/email";
 import { issueCode, spendCode } from "@/lib/email-codes";
 import { isRealDate, todayInGym } from "@/lib/gym-time";
-import { countMemberships } from "@/lib/memberships";
+import { countMemberships, coversDate, owes } from "@/lib/memberships";
 import {
   generatePassword,
   hashPassword,
@@ -61,13 +63,7 @@ export async function listMembers(filter: MemberFilter): Promise<Page<Member>> {
 
   if (filter.q) {
     values.push(`%${likeLiteral(filter.q)}%`);
-    // Both sides go through greekFold: accents and final sigma make a
-    // literal ILIKE miss how Greek names are really typed and stored. The
-    // email half stays literal, since addresses are ASCII.
-    where.push(
-      `(${greekFold("first_name || ' ' || last_name")} ILIKE ${greekFold(`$${values.length}`)} ESCAPE '\\'
-        OR email ILIKE $${values.length} ESCAPE '\\')`,
-    );
+    where.push(memberSearch(`$${values.length}`, "users"));
   }
   if (filter.status === "active" || filter.status === "inactive") {
     values.push(filter.status);
@@ -90,11 +86,14 @@ export async function listMembers(filter: MemberFilter): Promise<Page<Member>> {
   );
 }
 
-export async function getMember(rawId: string): Promise<Member | null> {
+export async function getMember(
+  rawId: string,
+  runner: Queryable = db(),
+): Promise<Member | null> {
   const id = parseId(rawId);
   if (id === null) return null;
 
-  const { rows } = await db().query<Member>(
+  const { rows } = await runner.query<Member>(
     `SELECT ${COLUMNS} FROM users WHERE id = $1`,
     [id],
   );
@@ -263,6 +262,105 @@ export async function issueTemporaryPassword(runner: Queryable, id: number) {
   return rows[0] ? { ...rows[0], password } : null;
 }
 
+export type MemberRow = Member & {
+  covering: {
+    plan_name: string;
+    ends_on: string | null;
+    visits_remaining: number | null;
+  } | null;
+  owed: { id: string; amount_cents: number; starts_on: string } | null;
+  last_plan: { plan_name: string; starts_on: string } | null;
+  last_visit: string | null;
+};
+
+/**
+ * Members matching `where`, by name, each with the membership covering today
+ * with a visit left, the oldest one owed, the last plan held and the day of
+ * the last class attended.
+ */
+async function memberRows(
+  runner: Queryable,
+  where: string,
+  values: unknown[],
+): Promise<MemberRow[]> {
+  const { rows } = await runner.query<MemberRow>(
+    `SELECT ${COLUMNS},
+       (SELECT json_build_object('plan_name', p.name,
+                 'ends_on', to_char(m.ends_on, 'YYYY-MM-DD'),
+                 'visits_remaining', m.visits_remaining)
+        FROM memberships m JOIN plans p ON p.id = m.plan_id
+        WHERE m.user_id = u.id AND ${coversDate("current_date")}
+          AND (m.visits_remaining IS NULL OR m.visits_remaining > 0)
+        ORDER BY ${PAYING_ORDER} LIMIT 1) AS covering,
+       (SELECT json_build_object('id', m.id::text, 'amount_cents', m.amount_cents,
+                 'starts_on', to_char(m.starts_on, 'YYYY-MM-DD'))
+        FROM memberships m WHERE m.user_id = u.id AND ${owes()}
+        ORDER BY m.starts_on, m.id LIMIT 1) AS owed,
+       (SELECT json_build_object('plan_name', p.name,
+                 'starts_on', to_char(m.starts_on, 'YYYY-MM-DD'))
+        FROM memberships m JOIN plans p ON p.id = m.plan_id
+        WHERE m.user_id = u.id
+        ORDER BY m.starts_on DESC, m.id DESC LIMIT 1) AS last_plan,
+       (SELECT to_char(max(s.starts_at), 'YYYY-MM-DD')
+        FROM bookings b JOIN class_sessions s ON s.id = b.class_session_id
+        WHERE b.user_id = u.id AND b.status IN ${HOLDS_A_PLACE}
+          AND s.starts_at < now()) AS last_visit
+     FROM users u
+     WHERE ${where}
+     ORDER BY last_name, first_name, id`,
+    values,
+  );
+  return rows;
+}
+
+export type MemberCounts = {
+  all: number;
+  quiet: number;
+  inactive: number;
+  admins: number;
+};
+
+/**
+ * The phone's Μέλη: members matching `q` in `filter` (all, quiet, inactive or
+ * admins), and how many each filter holds.
+ *
+ * shortcut: not paged; page it past a few hundred members.
+ */
+export async function adminMembers(
+  filter: string,
+  q: string,
+  runner: Queryable = db(),
+): Promise<{ members: MemberRow[]; counts: MemberCounts }> {
+  const quiet = (await listQuiet(runner)).map((r) => r.id);
+  const only =
+    filter === "quiet"
+      ? "u.id = ANY($2::bigint[])"
+      : filter === "inactive"
+        ? "u.status = 'inactive'"
+        : filter === "admins"
+          ? "u.role = 'admin'"
+          : "true";
+  const pattern = `%${likeLiteral(q.trim())}%`;
+
+  const members = await memberRows(
+    runner,
+    `${only} AND ${memberSearch("$1")}`,
+    filter === "quiet" ? [pattern, quiet] : [pattern],
+  );
+  const { rows } = await runner.query<Omit<MemberCounts, "quiet">>(
+    `SELECT count(*)::int AS "all",
+            count(*) FILTER (WHERE status = 'inactive')::int AS inactive,
+            count(*) FILTER (WHERE role = 'admin')::int AS admins
+     FROM users`,
+  );
+  return { members, counts: { ...rows[0], quiet: quiet.length } };
+}
+
+/** One member as the phone's card shows them, or null. */
+export async function getMemberRow(id: number): Promise<MemberRow | null> {
+  return (await memberRows(db(), "u.id = $1", [id]))[0] ?? null;
+}
+
 export async function listAllMembers(): Promise<Member[]> {
   const { rows } = await db().query<Member>(
     `SELECT ${COLUMNS} FROM users ORDER BY last_name, first_name`,
@@ -360,6 +458,7 @@ async function saveUser(
   f: MemberFields,
   get: Fields,
   access: { role: string; status: string } | null,
+  runner: Queryable = db(),
 ): Promise<FormError | undefined> {
   const password = get("password");
   const problem = password ? passwordProblem(password) : null;
@@ -370,7 +469,7 @@ async function saveUser(
     : 0;
 
   try {
-    const { rowCount } = await db().query(
+    const { rowCount } = await runner.query(
       `UPDATE users SET
          email = $1, first_name = $2, last_name = $3, phone = $4,
          date_of_birth = $5,
@@ -405,6 +504,7 @@ export async function updateMember(
   id: number,
   get: Fields,
   adminId: number,
+  runner: Queryable = db(),
 ): Promise<FormError | undefined> {
   const f = parseMemberFields(get);
   const invalid = memberFieldsProblem(f);
@@ -415,7 +515,42 @@ export async function updateMember(
     return { error: "Δεν μπορείς να αφαιρέσεις τα δικά σου δικαιώματα διαχειριστή." };
   }
 
-  return saveUser(id, f, get, { role: f.role, status });
+  return saveUser(id, f, get, { role: f.role, status }, runner);
+}
+
+/**
+ * Saves the fields sent and keeps the stored value of every field not sent;
+ * the password changes only when one is sent. Admins change their own
+ * password from their profile. Run it in a transaction: it locks the member.
+ */
+export async function patchMember(
+  id: number,
+  patch: Record<string, unknown>,
+  adminId: number,
+  runner: Queryable,
+): Promise<FormError | undefined> {
+  const allowed = { role: ["member", "admin"], status: ["active", "inactive"] };
+  for (const [field, values] of Object.entries(allowed)) {
+    if (Object.hasOwn(patch, field) && !values.includes(patch[field] as string)) {
+      return { field, error: "Μη έγκυρο αίτημα." };
+    }
+  }
+
+  await runner.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [id]);
+  const was = await getMember(String(id), runner);
+  if (!was) return { error: "Άγνωστο μέλος." };
+  if (id === adminId && patch.password) {
+    return {
+      field: "password",
+      error: "Τον δικό σου κωδικό τον αλλάζεις από το προφίλ σου.",
+    };
+  }
+
+  const get: Fields = (key) => {
+    const v = Object.hasOwn(patch, key) ? patch[key] : was[key as keyof Member];
+    return typeof v === "string" ? v : "";
+  };
+  return updateMember(id, get, adminId, runner);
 }
 
 /** Saves an admin's own details, leaving their role and status alone. */

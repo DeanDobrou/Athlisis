@@ -5,9 +5,9 @@ import type { PoolClient } from "pg";
 import { HOLDS_A_PLACE, lockMemberOf, visitsAfterEdit } from "@/lib/bookings";
 import {
   db,
-  greekFold,
   hasPgCode,
   likeLiteral,
+  memberSearch,
   type Page,
   paginate,
   type Queryable,
@@ -395,10 +395,7 @@ export async function listMemberships(
 
   if (filter.q) {
     values.push(`%${likeLiteral(filter.q)}%`);
-    where.push(
-      `(${greekFold("u.first_name || ' ' || u.last_name")} ILIKE ${greekFold(`$${values.length}`)} ESCAPE '\\'
-        OR u.email ILIKE $${values.length} ESCAPE '\\')`,
-    );
+    where.push(memberSearch(`$${values.length}`));
   }
   if (filter.state && isMembershipState(filter.state)) {
     values.push(filter.state);
