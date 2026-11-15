@@ -1,5 +1,6 @@
 import "server-only";
 
+import { join } from "node:path";
 import { endsSessions, type Role } from "@/lib/auth";
 import { listQuiet } from "@/lib/dashboard";
 import {
@@ -36,6 +37,7 @@ import {
 } from "@/lib/utils";
 
 const APP_STORE_URL = "https://apps.apple.com/gr/app/as-athlisis/id6828026459?l=el";
+const PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=gr.athlisis.app";
 
 export type MemberStatus = "active" | "inactive";
 
@@ -240,13 +242,19 @@ export function sendWelcomeEmail(to: string, firstName: string, password: string
     gym,
   ].join("\n");
   const paragraph = (s: string) => `<p>${escapeHtml(s).replaceAll("\n", "<br>")}</p>`;
-  const button = `<p><a class="app-store" href="${APP_STORE_URL}" style="display:inline-block;background:#000;color:#fff;border:1px solid #a6a6a6;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">Λήψη από το App Store</a></p>`;
-  const head = `<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><style>@media (prefers-color-scheme: dark){.app-store{background:#fff!important;color:#000!important}}</style>`;
+  const badge = (href: string, cid: string, alt: string, width: number) =>
+    `<a href="${href}" style="display:inline-block;margin:0 16px 16px 0;text-decoration:none"><img src="cid:${cid}" alt="${alt}" width="${width}" height="40" style="display:block;border:0;width:${width}px;height:40px"></a>`;
+  const badges = `<p>${badge(APP_STORE_URL, "app-store", "Λήψη στο App Store", 120)}${badge(PLAY_STORE_URL, "google-play", "Αποκτήστε το στο Google Play", 135)}</p>`;
+  const head = `<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">`;
   return sendEmail(
     to,
     `Καλώς ήρθες στο ${gym}`,
-    [intro, `Κατέβασε την εφαρμογή από το App Store: ${APP_STORE_URL}`, steps].join("\n\n"),
-    `<html><head>${head}</head><body><div style="font-family:sans-serif;font-size:15px;line-height:1.5">${paragraph(intro)}${button}${paragraph(steps)}</div></body></html>`,
+    [intro, `Κατέβασε την εφαρμογή:\nApp Store: ${APP_STORE_URL}\nGoogle Play: ${PLAY_STORE_URL}`, steps].join("\n\n"),
+    `<html><head>${head}</head><body><div style="font-family:sans-serif;font-size:15px;line-height:1.5">${paragraph(intro)}${badges}${paragraph(steps)}</div></body></html>`,
+    [
+      { filename: "app-store.png", path: join(process.cwd(), "public/email/app-store-badge.png"), cid: "app-store" },
+      { filename: "google-play.png", path: join(process.cwd(), "public/email/google-play-badge.png"), cid: "google-play" },
+    ],
   );
 }
 
