@@ -51,6 +51,30 @@ export const formFields =
   (key) =>
     String(formData.get(key) ?? "")
 
+/** Reads a JSON body like a form: text as sent, a number as its text, anything else as "". */
+export const jsonFields =
+  (body: Record<string, unknown>): Fields =>
+  (key) => {
+    const v = body[key]
+    return typeof v === "string" ? v : typeof v === "number" ? String(v) : ""
+  }
+
+/**
+ * Reads a JSON body over stored values: a field `stored` names reads as sent,
+ * or as stored when it was not sent. Any other field reads "".
+ */
+export const patchedFields =
+  (
+    body: Record<string, unknown>,
+    stored: Record<string, string | null>,
+  ): Fields =>
+  (key) =>
+    !Object.hasOwn(stored, key)
+      ? ""
+      : Object.hasOwn(body, key)
+        ? jsonFields(body)(key)
+        : (stored[key] ?? "")
+
 /**
  * Runs a Server Action from the client and turns a call that throws into the
  * ordinary refusal every caller here already handles. Without it a stale tab

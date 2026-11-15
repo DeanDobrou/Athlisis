@@ -2,7 +2,7 @@ import "server-only";
 
 import type { PoolClient } from "pg";
 
-import { HOLDS_A_PLACE, lockMemberOf, visitsAfterEdit } from "@/lib/bookings";
+import { listRenewals } from "@/lib/dashboard";
 import {
   db,
   hasPgCode,
@@ -23,7 +23,21 @@ import {
 } from "@/lib/enums";
 import { formatDate, isRealDate, todayInGym } from "@/lib/gym-time";
 import { formatCents, parsePriceToCents } from "@/lib/money";
-import { type Fields, type FormError, parseId } from "@/lib/utils";
+import {
+  coversWithVisit,
+  finished,
+  HOLDS_A_PLACE,
+  lockMemberOf,
+  membershipState,
+  periodEndsOn,
+} from "@/lib/rules";
+import {
+  type Fields,
+  type FormError,
+  jsonFields,
+  parseId,
+  patchedFields,
+} from "@/lib/utils";
 
 export type Membership = {
   id: string;
@@ -41,91 +55,6 @@ export type Membership = {
   paid_on: string | null;
   state: MembershipState;
 };
-
-/**
- * The one definition of "this membership covers this date". All three columns
- * matter: an inactive row is not coverage, a row that has not begun is not
- * coverage, and a row that has run out is not coverage. A NULL ends_on is an
- * open-ended period, so it never completes.
- *
- * membershipState() below turns the same columns plus paid_on into the badge
- * staff read. It answers a different question and must never be used as a
- * substitute for this one - see the note there.
- *
- * paid_on is deliberately not read here. An unpaid period is still coverage:
- * the member may train on the promise to pay. What they may not do is make a
- * second promise, and that is a separate rule in the booking service, not a
- * question about whether today is covered.
- *
- * `param` is a placeholder or SQL date expression supplied by the caller,
- * never user input.
- */
-export function coversDate(param: string, alias = "m"): string {
-  return `(${alias}.status = 'active'
-    AND ${alias}.starts_on <= ${param}
-    AND (${alias}.ends_on IS NULL OR ${alias}.ends_on >= ${param}))`;
-}
-
-/** Whether a membership is money the member still owes: active and not paid. */
-export function owes(alias = "m"): string {
-  return `(${alias}.status = 'active' AND ${alias}.paid_on IS NULL)`;
-}
-
-/**
- * The display state, derived from the same columns as coversDate() plus
- * paid_on. The order matters: a status an admin set to inactive wins over
- * everything, money owed wins over the dates because it is the thing staff
- * must act on, and a membership that has not begun reads as scheduled rather
- * than completed.
- *
- * The relationship to coversDate() runs one way only. 'active' is coversDate()
- * being true *and* the money collected, so coverage implies 'active' or
- * 'unpaid' - never the reverse. An unpaid row is not tested against the dates
- * at all, so one that is scheduled, or whose period ended months ago, still
- * reads Unpaid. That is deliberate: a debt has to stay visible in the ledger
- * until someone collects it.
- *
- * So the badge is not a coverage check. Anything deciding whether a member may
- * train calls coversDate() (or hasCoverageToday()), never this.
- */
-export function membershipState(alias = "m"): string {
-  return `CASE
-    WHEN ${alias}.status <> 'active' THEN 'inactive'
-    WHEN ${alias}.paid_on IS NULL THEN 'unpaid'
-    WHEN ${alias}.starts_on > current_date THEN 'scheduled'
-    WHEN ${finished(alias)} THEN 'completed'
-    ELSE 'active'
-  END`;
-}
-
-/** Whether a membership is over: its period has ended, or it is a pack with no visits left. */
-function finished(alias = "m"): string {
-  return `CASE WHEN ${alias}.ends_on IS NOT NULL THEN ${alias}.ends_on < current_date
-               ELSE ${alias}.visits_remaining IS NOT DISTINCT FROM 0 END`;
-}
-
-/**
- * The one definition of a membership period: 10 March runs to 10 April, the
- * same day of the next month. Postgres clamps the short months, so 31 January
- * ends 28 February rather than overflowing into March.
- *
- * Both ends are inclusive, so a renewal starting on the end date shares that
- * one day with the period before it. findOverlap() allows exactly that much
- * and no more.
- *
- * A one_time plan gets no end date - a visit pack is consumed by count, not by
- * the calendar.
- *
- * `startParam` is a placeholder or SQL date expression supplied by the caller,
- * never user input. The query must join `plans` under `alias`.
- */
-export function periodEndsOn(startParam: string, alias = "p"): string {
-  return `CASE ${alias}.billing_interval
-    WHEN 'monthly' THEN (${startParam}::date + interval '1 month')::date
-    WHEN 'yearly'  THEN (${startParam}::date + interval '1 year')::date
-    ELSE NULL
-  END`;
-}
 
 export type Overlap = {
   plan_name: string;
@@ -278,11 +207,15 @@ export async function countMemberships(userId: number): Promise<number> {
   return Number(rows[0].count);
 }
 
-export async function hasCoverageToday(userId: number): Promise<boolean> {
-  const { rows } = await db().query<{ covered: boolean }>(
+/** Whether a membership covers today with a visit left, paid or not. */
+export async function hasCoverageToday(
+  userId: number,
+  runner: Queryable = db(),
+): Promise<boolean> {
+  const { rows } = await runner.query<{ covered: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM memberships m
-       WHERE m.user_id = $1 AND ${coversDate("current_date")}
+       WHERE m.user_id = $1 AND ${coversWithVisit("current_date")}
      ) AS covered`,
     [userId],
   );
@@ -390,6 +323,70 @@ export type MembershipFilter = {
 export async function listMemberships(
   filter: MembershipFilter = {},
 ): Promise<Page<Membership>> {
+  const { from, values } = filteredFrom(filter);
+  return paginate<Membership>(
+    COLUMNS,
+    from,
+    "m.starts_on DESC, m.id DESC",
+    values,
+    filter.page,
+  );
+}
+
+export type MembershipCounts = {
+  unpaid: number;
+  ending: number;
+  active: number;
+  all: number;
+};
+
+/**
+ * The phone's Συνδρομές: memberships of `plan` matching `q` in `filter`
+ * (unpaid, ending, active or all), how many each filter holds and the total
+ * owed among them. Ending is listRenewals(), soonest first.
+ *
+ * shortcut: not paged; page it past a few hundred memberships.
+ */
+export async function adminMemberships(
+  filter: string,
+  plan: string,
+  q: string,
+  runner: Queryable = db(),
+): Promise<{
+  memberships: Membership[];
+  counts: MembershipCounts;
+  owed_cents: number;
+}> {
+  const { from, values } = filteredFrom({ q: q.trim(), plan });
+  const { rows } = await runner.query<Membership>(
+    `SELECT ${COLUMNS} ${from} ORDER BY m.starts_on DESC, m.id DESC`,
+    values,
+  );
+  const byId = new Map(rows.map((m) => [m.id, m]));
+  const lists = {
+    unpaid: rows.filter((m) => m.state === "unpaid"),
+    ending: (await listRenewals(runner)).flatMap((r) => byId.get(r.id) ?? []),
+    active: rows.filter((m) => m.state === "active"),
+    all: rows,
+  };
+  const key = Object.hasOwn(lists, filter) ? (filter as keyof typeof lists) : "all";
+  return {
+    memberships: lists[key],
+    counts: {
+      unpaid: lists.unpaid.length,
+      ending: lists.ending.length,
+      active: lists.active.length,
+      all: rows.length,
+    },
+    owed_cents: lists.unpaid.reduce((sum, m) => sum + m.amount_cents, 0),
+  };
+}
+
+/** The FROM and WHERE for the memberships matching `filter`'s search, state and plan. */
+function filteredFrom(filter: MembershipFilter): {
+  from: string;
+  values: unknown[];
+} {
   const where: string[] = [];
   const values: unknown[] = [];
 
@@ -412,14 +409,7 @@ export async function listMemberships(
      JOIN plans p ON p.id = m.plan_id
      JOIN users u ON u.id = m.user_id
      ${whereSql}`;
-
-  return paginate<Membership>(
-    COLUMNS,
-    from,
-    "m.starts_on DESC, m.id DESC",
-    values,
-    filter.page,
-  );
+  return { from, values };
 }
 
 type ParsedMembership = {
@@ -489,6 +479,33 @@ function overlapRefusal(clash: Overlap): Required<FormError> {
 
 const UNKNOWN_MEMBER = { field: "user_id", error: "Άγνωστο μέλος." };
 
+/** The refusal for a `paid` that is neither true nor false, or null. */
+const paidProblem = (paid: unknown): Required<FormError> | null =>
+  paid === undefined || typeof paid === "boolean"
+    ? null
+    : { field: "paid", error: "Μη έγκυρο αίτημα." };
+
+/**
+ * Records a membership from the phone: the web form's fields as text, with
+ * `paid` true for collected today in place of a pay date. `client` must
+ * already be inside a transaction.
+ */
+export async function postMembership(
+  client: PoolClient,
+  body: Record<string, unknown>,
+  adminId: number,
+): Promise<FormError | { userId: number; id: string }> {
+  const { paid } = body;
+  const invalid = paidProblem(paid);
+  if (invalid) return invalid;
+  const sent = jsonFields(body);
+  return createMembership(
+    client,
+    (key) => (key === "paid_on" ? (paid ? todayInGym() : "") : sent(key)),
+    adminId,
+  );
+}
+
 /**
  * Records a membership, with `adminId` as who took the money when it is paid.
  * `client` must already be inside a transaction.
@@ -497,7 +514,7 @@ export async function createMembership(
   client: PoolClient,
   get: Fields,
   adminId: number,
-): Promise<FormError | { userId: number }> {
+): Promise<FormError | { userId: number; id: string }> {
   const f = parseFields(get);
   if ("error" in f) return f;
 
@@ -512,14 +529,15 @@ export async function createMembership(
     if (clash) return overlapRefusal(clash);
   }
 
-  const { rowCount } = await client.query(
+  const { rows } = await client.query<{ id: string }>(
     `INSERT INTO memberships
        (user_id, plan_id, status, starts_on, ends_on, visits_remaining,
         amount_cents, method, paid_on, recorded_by)
      SELECT $2, p.id, $3, $1::date, ${periodEndsOn("$1")}, p.visits,
             $5, $6, $7::date,
             CASE WHEN $7::date IS NULL THEN NULL ELSE $8::bigint END
-     FROM plans p WHERE p.id = $4`,
+     FROM plans p WHERE p.id = $4
+     RETURNING id`,
     [
       f.startsOn,
       f.userId,
@@ -531,9 +549,49 @@ export async function createMembership(
       adminId,
     ],
   );
-  return rowCount === 0
+  return rows.length === 0
     ? { field: "plan_id", error: "Άγνωστο πακέτο." }
-    : { userId: f.userId };
+    : { userId: f.userId, id: rows[0].id };
+}
+
+/**
+ * The visits a membership keeps after an edit, null for unlimited. `typed` is
+ * what staff typed: null if they cleared the field, undefined if left as shown.
+ */
+export async function visitsAfterEdit(
+  client: PoolClient,
+  membershipId: number,
+  planId: number,
+  typed: number | null | undefined,
+): Promise<{ ok: true; visits: number | null } | { ok: false; error: string }> {
+  const { rows } = await client.query<{
+    switched: boolean;
+    kept: number | null;
+    name: string;
+    visits: number | null;
+    used: number;
+  }>(
+    `SELECT m.plan_id <> p.id AS switched, m.visits_remaining AS kept,
+            p.name, p.visits,
+            (SELECT count(*)::int FROM bookings b
+             WHERE b.membership_id = m.id AND b.status IN ${HOLDS_A_PLACE}) AS used
+     FROM memberships m, plans p
+     WHERE m.id = $1 AND p.id = $2`,
+    [membershipId, planId],
+  );
+  if (rows.length === 0) return { ok: false, error: "Άγνωστο πακέτο." };
+  const { switched, kept, name, visits, used } = rows[0];
+
+  if (typeof typed === "number") return { ok: true, visits: typed };
+  if (!switched) return { ok: true, visits: typed === null ? visits : kept };
+  if (visits === null) return { ok: true, visits: null };
+  if (used > visits) {
+    return {
+      ok: false,
+      error: `Η συνδρομή έχει ${used} κρατήσεις και το πακέτο ${name} καλύπτει ${visits}. Διάλεξε πακέτο με τουλάχιστον ${used} επισκέψεις.`,
+    };
+  }
+  return { ok: true, visits: visits - used };
 }
 
 /**
@@ -651,9 +709,8 @@ export async function patchMembership(
   adminId: number,
 ): Promise<FormError | { userId: number; previousUserId: string }> {
   const { paid } = patch;
-  if (paid !== undefined && typeof paid !== "boolean") {
-    return { field: "paid", error: "Μη έγκυρο αίτημα." };
-  }
+  const invalid = paidProblem(paid);
+  if (invalid) return invalid;
 
   // Read under the member lock, so what was not sent is what is stored now.
   if ((await lockMemberOf(client, "memberships", id)) === null) {
@@ -681,15 +738,9 @@ export async function patchMembership(
     return { error: `Η συνδρομή εξοφλήθηκε ήδη στις ${formatDate(was.paid_on)}.` };
   }
 
-  const sent = (key: string) => {
-    const v = patch[key];
-    return v === undefined ? undefined : typeof v === "string" ? v : "";
-  };
-  const planId = sent("plan_id");
-  const newPlan =
-    planId !== undefined && planId.trim() !== was.plan_id
-      ? parseId(planId.trim())
-      : null;
+  const { plan_id, status, starts_on, method } = was;
+  const planId = patchedFields(patch, { plan_id })("plan_id").trim();
+  const newPlan = planId !== plan_id ? parseId(planId) : null;
   const price =
     newPlan === null
       ? undefined
@@ -700,14 +751,16 @@ export async function patchMembership(
           )
         ).rows[0]?.price_cents;
 
-  const fields: Record<string, string> = {
+  const sent = patchedFields(patch, {
+    plan_id,
+    status,
+    starts_on,
+    method,
+    amount: formatCents(price ?? was.amount_cents),
+  });
+  const fixed: Record<string, string> = {
     user_id: was.user_id,
-    plan_id: planId ?? was.plan_id,
-    status: sent("status") ?? was.status,
-    starts_on: sent("starts_on") ?? was.starts_on,
-    amount: sent("amount") ?? formatCents(price ?? was.amount_cents),
-    method: sent("method") ?? was.method,
     paid_on: paid === true ? todayInGym() : paid === false ? "" : (was.paid_on ?? ""),
   };
-  return updateMembership(client, id, (key) => fields[key] ?? "", adminId);
+  return updateMembership(client, id, (key) => fixed[key] ?? sent(key), adminId);
 }

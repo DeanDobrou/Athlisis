@@ -1,7 +1,7 @@
 import { fail, jsonBody, refused, requireAdminApi } from "@/lib/api";
 import { cancelBooking, moveBooking } from "@/lib/bookings";
 import { withTransaction } from "@/lib/db";
-import { parseId } from "@/lib/utils";
+import { jsonFields, parseId } from "@/lib/utils";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -37,7 +37,7 @@ export async function PATCH(request: Request, { params }: Context) {
   if (id === null) return unknown();
   const body = await jsonBody(request);
   if (!body) return fail("Μη έγκυρο αίτημα.");
-  const target = parseId(String(body.session_id ?? ""));
+  const target = parseId(jsonFields(body)("session_id"));
   if (target === null) return fail("Άγνωστο μάθημα.");
 
   const result = await withTransaction((client) =>

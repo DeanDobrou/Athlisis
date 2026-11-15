@@ -5,7 +5,9 @@
 import { check, client, newId, run } from "./check.mts";
 import { membership, plan, user } from "./fixtures.mts";
 
-const { adminMembers, getMember, patchMember } = await import("@/lib/members");
+const { adminMembers, createMember, getMember, patchMember } = await import(
+  "@/lib/members"
+);
 const { addDays, todayInGym } = await import("@/lib/gym-time");
 
 await run(async () => {
@@ -57,7 +59,8 @@ await run(async () => {
   const of = (u: number) => members.find((m) => Number(m.id) === u);
 
   check(
-    of(covered)?.covering?.ends_on === addDays(today, 25) &&
+    of(covered)?.covering?.starts_on === addDays(today, -5) &&
+      of(covered)?.covering?.ends_on === addDays(today, 25) &&
       of(covered)?.covering?.visits_remaining === null &&
       of(covered)?.owed === null,
     "a covered member shows the membership covering today and when it ends",
@@ -89,9 +92,25 @@ await run(async () => {
       members.length === 7,
     "each filter holds its own members, and all of them holds everyone",
   );
+  const found = await adminMembers("inactive", "card-never", client);
   check(
-    (await ids("all", "card-never")).join() === String(never),
-    "the search narrows the list",
+    (await ids("all", "card-never")).join() === String(never) &&
+      found.members.length === 0 &&
+      found.counts.all === 1 &&
+      found.counts.inactive === 0,
+    "the search narrows the list, and the counts follow it",
+  );
+  // The bad email stops the insert if the role check ever lets this through.
+  const badRole = await createMember(
+    (key) =>
+      ({ first_name: "A", last_name: "B", email: "not-an-email", role: "Admin" })[
+        key
+      ] ?? "",
+    false,
+  );
+  check(
+    "field" in badRole && badRole.field === "role",
+    "a new member with a role that is neither member nor admin is refused",
   );
   const { counts } = await adminMembers("all", "", client);
   const sizes: boolean[] = [];

@@ -3,14 +3,17 @@ import "server-only";
 import type { PoolClient } from "pg";
 
 import { db, likeLiteral, memberSearch, type Queryable } from "@/lib/db";
+import { describeOverlap, findOverlap } from "@/lib/memberships";
+import { formatMoney } from "@/lib/money";
 import {
   coversDate,
-  describeOverlap,
-  findOverlap,
+  coversWithVisit,
+  HOLDS_A_PLACE,
+  lockMemberOf,
   owes,
+  PAYING_ORDER,
   periodEndsOn,
-} from "@/lib/memberships";
-import { formatMoney } from "@/lib/money";
+} from "@/lib/rules";
 
 /**
  * The booking rules, in one place, so the web dashboard today and the mobile
@@ -26,8 +29,6 @@ import { formatMoney } from "@/lib/money";
  * transactions deadlocking on each other.
  */
 
-export const HOLDS_A_PLACE = "('booked', 'checked_in', 'no_show')";
-
 /** Members may cancel until this many minutes before a class starts. */
 export const MEMBER_CANCEL_CUTOFF_MINUTES = 60;
 
@@ -38,26 +39,7 @@ type Refused = { ok: false; error: string };
 
 /** Whether membership `m` can pay for a class on `param`: covers it, paid, a visit left. */
 const paysFor = (param: string) =>
-  `(${coversDate(param)} AND m.paid_on IS NOT NULL
-    AND (m.visits_remaining IS NULL OR m.visits_remaining > 0))`;
-
-/** Which of several memberships a booking takes: unlimited first, then the one ending soonest. */
-export const PAYING_ORDER =
-  "m.visits_remaining IS NULL DESC, m.ends_on ASC NULLS LAST, m.id";
-
-/** The member lock for whoever a row belongs to; only the member row is locked. */
-export async function lockMemberOf(
-  client: PoolClient,
-  table: "bookings" | "memberships",
-  id: number,
-): Promise<string | null> {
-  const { rows } = await client.query<{ user_id: string }>(
-    `SELECT r.user_id FROM ${table} r JOIN users u ON u.id = r.user_id
-     WHERE r.id = $1 FOR UPDATE OF u`,
-    [id],
-  );
-  return rows[0]?.user_id ?? null;
-}
+  `(${coversWithVisit(param)} AND m.paid_on IS NOT NULL)`;
 
 type LockedSession = {
   ok: true;
@@ -309,43 +291,17 @@ export type CancelResult =
   | Refused;
 
 /**
- * Returns the visit to `membershipId`, the membership that paid.
- * `unpaidLeftCents` is set when the membership that paid is unpaid with no
+ * Cancels a booking and returns the visit to `membershipId`, the membership
+ * that paid. `unpaidLeftCents` is set when that membership is unpaid with no
  * booking left on it: a promise nobody is keeping, which the caller reports
  * or voids.
- *
- * `byMemberId` is set when members cancel from the app: they can cancel only
- * their own bookings, and only until MEMBER_CANCEL_CUTOFF_MINUTES before the
- * class. Someone else's booking is reported as unknown. Such a promise is
- * voided here, with its bookings, so the member can book again.
  */
 export async function cancelBooking(
   client: PoolClient,
   bookingId: number,
-  byMemberId?: number,
 ): Promise<CancelResult> {
-  const owner = await lockMemberOf(client, "bookings", bookingId);
-  if (
-    owner === null ||
-    (byMemberId !== undefined && Number(owner) !== byMemberId)
-  ) {
+  if ((await lockMemberOf(client, "bookings", bookingId)) === null) {
     return { ok: false, error: "Άγνωστη κράτηση." };
-  }
-
-  if (byMemberId !== undefined) {
-    const { rowCount: inTime } = await client.query(
-      `SELECT 1 FROM bookings b
-       JOIN class_sessions s ON s.id = b.class_session_id
-       WHERE b.id = $1
-         AND s.starts_at - now() > make_interval(mins => $2::int)`,
-      [bookingId, MEMBER_CANCEL_CUTOFF_MINUTES],
-    );
-    if (!inTime) {
-      return {
-        ok: false,
-        error: `Η ακύρωση γίνεται έως ${MEMBER_CANCEL_CUTOFF_MINUTES} λεπτά πριν από την έναρξη του μαθήματος.`,
-      };
-    }
   }
 
   const { rows: cancelled } = await client.query<{ membership_id: string }>(
@@ -374,17 +330,59 @@ export async function cancelBooking(
        )`,
     [membershipId],
   );
-  let unpaidLeftCents: number | null = left[0]?.amount_cents ?? null;
-  // A member who cancels in time takes the promise back with the booking:
-  // nothing was trained on it, and the debt starts when they come.
-  if (
-    unpaidLeftCents !== null &&
-    byMemberId !== undefined &&
-    (await voidUnpaidMembership(client, Number(membershipId))).ok
-  ) {
-    unpaidLeftCents = null;
+  return {
+    ok: true,
+    membershipId,
+    unpaidLeftCents: left[0]?.amount_cents ?? null,
+  };
+}
+
+/**
+ * cancelBooking(), then voids the membership that paid when it is left unpaid
+ * with nothing booked on it. `voided` says whether it went.
+ */
+async function cancelAndVoid(
+  client: PoolClient,
+  bookingId: number,
+): Promise<(CancelResult & { ok: true; voided: boolean }) | Refused> {
+  const r = await cancelBooking(client, bookingId);
+  if (!r.ok) return r;
+  const voided =
+    r.unpaidLeftCents !== null &&
+    (await voidUnpaidMembership(client, Number(r.membershipId))).ok;
+  return { ...r, unpaidLeftCents: voided ? null : r.unpaidLeftCents, voided };
+}
+
+/**
+ * A member cancels from the app: only their own booking, and only until
+ * MEMBER_CANCEL_CUTOFF_MINUTES before the class. Someone else's booking is
+ * reported as unknown. An unpaid membership left with nothing booked is
+ * voided, so the member can book again.
+ */
+export async function cancelOwnBooking(
+  client: PoolClient,
+  bookingId: number,
+  memberId: number,
+): Promise<CancelResult> {
+  const owner = await lockMemberOf(client, "bookings", bookingId);
+  if (owner === null || Number(owner) !== memberId) {
+    return { ok: false, error: "Άγνωστη κράτηση." };
   }
-  return { ok: true, membershipId, unpaidLeftCents };
+
+  const { rowCount: inTime } = await client.query(
+    `SELECT 1 FROM bookings b
+     JOIN class_sessions s ON s.id = b.class_session_id
+     WHERE b.id = $1
+       AND s.starts_at - now() > make_interval(mins => $2::int)`,
+    [bookingId, MEMBER_CANCEL_CUTOFF_MINUTES],
+  );
+  if (!inTime) {
+    return {
+      ok: false,
+      error: `Η ακύρωση γίνεται έως ${MEMBER_CANCEL_CUTOFF_MINUTES} λεπτά πριν από την έναρξη του μαθήματος.`,
+    };
+  }
+  return cancelAndVoid(client, bookingId);
 }
 
 export type Candidate = {
@@ -762,46 +760,6 @@ export async function voidUnpaidMembership(
   return { ok: true, userId };
 }
 
-/**
- * The visits a membership keeps after an edit, null for unlimited. `typed` is
- * what staff typed: null if they cleared the field, undefined if left as shown.
- */
-export async function visitsAfterEdit(
-  client: PoolClient,
-  membershipId: number,
-  planId: number,
-  typed: number | null | undefined,
-): Promise<{ ok: true; visits: number | null } | Refused> {
-  const { rows } = await client.query<{
-    switched: boolean;
-    kept: number | null;
-    name: string;
-    visits: number | null;
-    used: number;
-  }>(
-    `SELECT m.plan_id <> p.id AS switched, m.visits_remaining AS kept,
-            p.name, p.visits,
-            (SELECT count(*)::int FROM bookings b
-             WHERE b.membership_id = m.id AND b.status IN ${HOLDS_A_PLACE}) AS used
-     FROM memberships m, plans p
-     WHERE m.id = $1 AND p.id = $2`,
-    [membershipId, planId],
-  );
-  if (rows.length === 0) return { ok: false, error: "Άγνωστο πακέτο." };
-  const { switched, kept, name, visits, used } = rows[0];
-
-  if (typeof typed === "number") return { ok: true, visits: typed };
-  if (!switched) return { ok: true, visits: typed === null ? visits : kept };
-  if (visits === null) return { ok: true, visits: null };
-  if (used > visits) {
-    return {
-      ok: false,
-      error: `Η συνδρομή έχει ${used} κρατήσεις και το πακέτο ${name} καλύπτει ${visits}. Διάλεξε πακέτο με τουλάχιστον ${used} επισκέψεις.`,
-    };
-  }
-  return { ok: true, visits: visits - used };
-}
-
 export type CancelSessionResult =
   | { ok: true; cancelled: number; voided: number; notice: string }
   | Refused;
@@ -854,8 +812,8 @@ export async function cancelSession(
   );
   if (rowCount === 0) return { ok: false, error: "Άγνωστο μάθημα." };
 
-  const { rows } = await client.query<{ id: string; membership_id: string }>(
-    `SELECT id, membership_id FROM bookings
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM bookings
      WHERE class_session_id = $1 AND status = 'booked'
      ORDER BY id`,
     [sessionId],
@@ -864,16 +822,10 @@ export async function cancelSession(
   let cancelled = 0;
   let voided = 0;
   for (const b of rows) {
-    const r = await cancelBooking(client, Number(b.id));
+    const r = await cancelAndVoid(client, Number(b.id));
     if (!r.ok) continue;
-    if (
-      r.unpaidLeftCents !== null &&
-      (await voidUnpaidMembership(client, Number(b.membership_id))).ok
-    ) {
-      voided += 1;
-    } else {
-      cancelled += 1;
-    }
+    if (r.voided) voided += 1;
+    else cancelled += 1;
   }
   return { ok: true, cancelled, voided, notice: cancelNotice(cancelled, voided) };
 }

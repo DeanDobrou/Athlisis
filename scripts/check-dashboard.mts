@@ -112,6 +112,26 @@ await run(async () => {
     await membership(renewed, monthly, null, { startsIn: -60, endsIn: -30 });
     await membership(renewed, monthly, null, { startsIn: -1, endsIn: 29 });
 
+    const lapsed = await user("month-lapsed");
+    await membership(lapsed, monthly, null, { startsIn: -70, endsIn: -40 });
+    const classOn = (daysAgo: number) =>
+      newId(
+        `INSERT INTO class_sessions (starts_at, ends_at, capacity, status)
+         VALUES (current_date - $1::int + time '06:00', current_date - $1::int + time '07:00', 8, 'scheduled')
+         RETURNING id`,
+        [daysAgo],
+      );
+    const usedLongAgo = await user("used-long-ago");
+    const oldPack = await membership(usedLongAgo, await plan(10, 6000), 0, {
+      startsIn: -90,
+    });
+    await booking(usedLongAgo, await classOn(40), oldPack);
+    const usedLately = await user("used-lately");
+    const newPack = await membership(usedLately, await plan(10, 6000), 0, {
+      startsIn: -20,
+    });
+    await booking(usedLately, await classOn(5), newPack);
+
     const after = await listRenewals(client);
     check(
       named(after, lowVisits, "low-visits"),
@@ -123,7 +143,13 @@ await run(async () => {
       !named(after, renewed, "renewed"),
       "and not a member who already renewed, since only the newest counts",
     );
-    check(after.length === before.length + 2, "so exactly two were added");
+    check(
+      !named(after, lapsed, "month-lapsed") &&
+        !named(after, usedLongAgo, "used-long-ago") &&
+        named(after, usedLately, "used-lately"),
+      "nor one that ran out over 30 days ago, by its end date or a pack's last class",
+    );
+    check(after.length === before.length + 3, "so exactly three were added");
   }
 
   // ----- Σήμερα --------------------------------------------------------
@@ -264,6 +290,9 @@ await run(async () => {
       endsIn: -30,
     });
 
+    const usedUp = await user("pack-used-up", old);
+    await membership(usedUp, pack, 0, { startsIn: -60 });
+
     const after = await listQuiet(client);
     check(
       named(after, lapsed, "lapsed"),
@@ -276,6 +305,10 @@ await run(async () => {
     check(!named(after, booked, "booked-ahead"), "and not one with a class still to come");
     check(!named(after, gone, "gone"), "and not one with no membership at all");
     check(!named(after, expired, "expired"), "and not one whose coverage has run out");
+    check(
+      !named(after, usedUp, "pack-used-up"),
+      "and not one whose pack has no visits left",
+    );
     check(after.length === before.length + 1, "so exactly one was added");
   }
 

@@ -1,8 +1,9 @@
 import "server-only";
 
-import { HOLDS_A_PLACE } from "@/lib/bookings";
+import type { PoolClient } from "pg";
+
 import type { ClassType } from "@/lib/class-types";
-import { db, hasPgCode, type Queryable, withTransaction } from "@/lib/db";
+import { db, hasPgCode, type Queryable } from "@/lib/db";
 import type { BookingStatus } from "@/lib/enums";
 import {
   addDays,
@@ -11,14 +12,9 @@ import {
   TRAINING_DAYS,
   todayInGym,
 } from "@/lib/gym-time";
-import { membershipState } from "@/lib/memberships";
+import { HOLDS_A_PLACE, membershipState } from "@/lib/rules";
 import { nextFreeSlot, slotOf, SLOTS } from "@/lib/slots";
-import {
-  type ActionResult,
-  type Fields,
-  type FormError,
-  parseId,
-} from "@/lib/utils";
+import { type Fields, type FormError, parseId } from "@/lib/utils";
 
 export type SessionStatus = "scheduled" | "cancelled";
 
@@ -355,9 +351,13 @@ function parseFields(
     return { field: "capacity", error: "Η χωρητικότητα πρέπει να είναι ακέραιος μεγαλύτερος του μηδενός." };
   }
 
-  const typeIds = rawTypeIds
-    .map((v) => Number(String(v)))
-    .filter((n) => Number.isSafeInteger(n) && n > 0);
+  const typeIds = [
+    ...new Set(
+      rawTypeIds
+        .map((v) => Number(String(v)))
+        .filter((n) => Number.isSafeInteger(n) && n > 0),
+    ),
+  ];
   if (typeIds.length === 0) {
     return { field: "class_type_ids", error: "Διάλεξε τουλάχιστον έναν τύπο μαθήματος." };
   }
@@ -372,39 +372,63 @@ function parseFields(
   };
 }
 
+/** The form error when a ticked class type is gone; locks the others so none goes before the save. */
+async function missingType(
+  runner: Queryable,
+  typeIds: number[],
+): Promise<Required<FormError> | null> {
+  const { rowCount } = await runner.query(
+    "SELECT 1 FROM class_types WHERE id = ANY($1::bigint[]) FOR SHARE",
+    [typeIds],
+  );
+  return rowCount === typeIds.length
+    ? null
+    : {
+        field: "class_type_ids",
+        error: "Ένας από τους τύπους μαθήματος δεν υπάρχει πια. Διάλεξε ξανά.",
+      };
+}
+
 /** The form error for a time another class on that day already uses. */
 const overlapError = (times: string): Required<FormError> => ({
   field: "start_time",
   error: `Εκείνη την ημέρα υπάρχει ήδη μάθημα ${times}, που επικαλύπτεται με αυτή την ώρα.`,
 });
 
-/** Adds a class with its class types, or says why not. Returns its day. */
+/**
+ * Adds a class with its class types, or says why not. Returns its id and day.
+ * `client` must already be inside a transaction.
+ */
 export async function createSession(
+  client: PoolClient,
   get: Fields,
   typeIds: readonly unknown[],
-): Promise<FormError | { day: string }> {
+): Promise<FormError | { id: string; day: string }> {
   const f = parseFields(get, typeIds);
   if ("error" in f) return f;
 
-  const failed = await withTransaction(async (client) => {
-    const taken = await overlappingSession(client, f.day, f.startTime, f.endTime);
-    if (taken) return overlapError(taken);
+  const taken = await overlappingSession(client, f.day, f.startTime, f.endTime);
+  if (taken) return overlapError(taken);
+  const gone = await missingType(client, f.typeIds);
+  if (gone) return gone;
 
-    await insertSession(client, {
-      day: f.day,
-      start_time: f.startTime,
-      end_time: f.endTime,
-      capacity: f.capacity,
-      notes: f.notes,
-      type_ids: f.typeIds,
-    });
-    return undefined;
+  const id = await insertSession(client, {
+    day: f.day,
+    start_time: f.startTime,
+    end_time: f.endTime,
+    capacity: f.capacity,
+    notes: f.notes,
+    type_ids: f.typeIds,
   });
-  return failed ?? { day: f.day };
+  return { id, day: f.day };
 }
 
-/** Saves a class and its class types, or says why not. Returns its day. */
+/**
+ * Saves a class and its class types, or says why not. Returns its day.
+ * `client` must already be inside a transaction.
+ */
 export async function updateSession(
+  client: PoolClient,
   id: number,
   get: Fields,
   typeIds: readonly unknown[],
@@ -412,40 +436,42 @@ export async function updateSession(
   const f = parseFields(get, typeIds);
   if ("error" in f) return f;
 
-  const failed = await withTransaction(async (client): Promise<FormError | undefined> => {
-    const taken = await overlappingSession(client, f.day, f.startTime, f.endTime, id);
-    if (taken) return overlapError(taken);
+  const taken = await overlappingSession(client, f.day, f.startTime, f.endTime, id);
+  if (taken) return overlapError(taken);
+  const gone = await missingType(client, f.typeIds);
+  if (gone) return gone;
 
-    // date + time in SQL lands in the gym's timezone, set on the database.
-    const { rowCount } = await client.query(
-      `UPDATE class_sessions SET
-         starts_at = $1::date + $2::time, ends_at = $1::date + $3::time,
-         capacity = $4, notes = $5
-       WHERE id = $6`,
-      [f.day, f.startTime, f.endTime, f.capacity, f.notes, id],
-    );
-    if (rowCount === 0) return { error: "Άγνωστο μάθημα." };
+  // date + time in SQL lands in the gym's timezone, set on the database.
+  const { rowCount } = await client.query(
+    `UPDATE class_sessions SET
+       starts_at = $1::date + $2::time, ends_at = $1::date + $3::time,
+       capacity = $4, notes = $5
+     WHERE id = $6`,
+    [f.day, f.startTime, f.endTime, f.capacity, f.notes, id],
+  );
+  if (rowCount === 0) return { error: "Άγνωστο μάθημα." };
 
-    await client.query(
-      "DELETE FROM class_session_types WHERE class_session_id = $1",
-      [id],
-    );
-    await client.query(
-      `INSERT INTO class_session_types (class_session_id, class_type_id)
-       SELECT $1, unnest($2::bigint[])`,
-      [id, f.typeIds],
-    );
-    return undefined;
-  });
-  return failed ?? { day: f.day };
+  await client.query(
+    "DELETE FROM class_session_types WHERE class_session_id = $1",
+    [id],
+  );
+  await client.query(
+    `INSERT INTO class_session_types (class_session_id, class_type_id)
+     SELECT $1, unnest($2::bigint[])`,
+    [id, f.typeIds],
+  );
+  return { day: f.day };
 }
 
 /**
  * Brings a cancelled class back. Only the class: the bookings cancelling it
  * gave back stay cancelled, and staff book members onto it again.
  */
-export async function restoreSession(id: number): Promise<FormError | undefined> {
-  const { rowCount } = await db().query(
+export async function restoreSession(
+  id: number,
+  runner: Queryable = db(),
+): Promise<FormError | undefined> {
+  const { rowCount } = await runner.query(
     "UPDATE class_sessions SET status = 'scheduled' WHERE id = $1",
     [id],
   );
@@ -454,88 +480,95 @@ export async function restoreSession(id: number): Promise<FormError | undefined>
 
 /**
  * Duplicates a class, with its types, capacity and notes, into the next free
- * slot on the same day.
+ * slot on the same day. Returns the copy's id and a notice naming its slot.
+ * `client` must already be inside a transaction.
  */
-export async function copySession(id: number): Promise<ActionResult> {
-  return withTransaction(async (client) => {
-    const { rows: found } = await client.query<NewSession>(
-      `SELECT ${SESSION_TO_COPY} FROM class_sessions s WHERE s.id = $1`,
-      [id],
-    );
-    if (found.length === 0) return { error: "Άγνωστο μάθημα." };
-    const source = found[0];
+export async function copySession(
+  client: PoolClient,
+  id: number,
+): Promise<{ error: string } | { id: string; notice: string }> {
+  const { rows: found } = await client.query<NewSession>(
+    `SELECT ${SESSION_TO_COPY} FROM class_sessions s WHERE s.id = $1`,
+    [id],
+  );
+  if (found.length === 0) return { error: "Άγνωστο μάθημα." };
+  const source = found[0];
 
-    const { rows: siblings } = await client.query<{
-      start_time: string;
-      end_time: string;
-    }>(
-      `SELECT to_char(starts_at, 'HH24:MI') AS start_time,
-              to_char(ends_at, 'HH24:MI') AS end_time
-       FROM class_sessions
-       WHERE starts_at >= $1::date AND starts_at < $1::date + 1`,
-      [source.day],
-    );
+  const { rows: siblings } = await client.query<{
+    start_time: string;
+    end_time: string;
+  }>(
+    `SELECT to_char(starts_at, 'HH24:MI') AS start_time,
+            to_char(ends_at, 'HH24:MI') AS end_time
+     FROM class_sessions
+     WHERE starts_at >= $1::date AND starts_at < $1::date + 1`,
+    [source.day],
+  );
 
-    const from = slotOf(source);
-    const target = nextFreeSlot(siblings, from ? SLOTS.indexOf(from) : -1);
-    if (!target) {
-      return { error: "Όλες οι ώρες είναι ήδη καλυμμένες για εκείνη την ημέρα." };
-    }
+  const from = slotOf(source);
+  const target = nextFreeSlot(siblings, from ? SLOTS.indexOf(from) : -1);
+  if (!target) {
+    return { error: "Όλες οι ώρες είναι ήδη καλυμμένες για εκείνη την ημέρα." };
+  }
 
-    await insertSession(client, {
-      ...source,
-      start_time: target.start,
-      end_time: target.end,
-    });
-    return undefined;
+  const copy = await insertSession(client, {
+    ...source,
+    start_time: target.start,
+    end_time: target.end,
   });
+  return { id: copy, notice: `Αντιγράφηκε στις ${target.start}-${target.end}.` };
 }
 
 /**
  * Fills `week` from the one before it, skipping any class that would overlap
  * one already there, so running it twice cannot duplicate a week. Dates shift
- * as YYYY-MM-DD strings, so a class keeps its wall-clock time across a clock change.
+ * as YYYY-MM-DD strings, so a class keeps its wall-clock time across a clock
+ * change. `client` must already be inside a transaction.
  */
-export async function copyLastWeek(week: string): Promise<ActionResult> {
+export async function copyLastWeek(
+  client: PoolClient,
+  week: string,
+): Promise<{ error: string } | { notice: string }> {
   if (!isRealDate(week)) return { error: "Άγνωστη εβδομάδα." };
 
-  return withTransaction(async (client): Promise<ActionResult> => {
-    const { rows: source } = await client.query<NewSession>(
-      `SELECT ${SESSION_TO_COPY}
-       FROM class_sessions s
-       WHERE s.starts_at >= $1::date AND s.starts_at < $1::date + $2::int
-       ORDER BY s.starts_at`,
-      [addDays(week, -7), TRAINING_DAYS],
-    );
-    if (source.length === 0) {
-      return { error: "Η προηγούμενη εβδομάδα δεν έχει μαθήματα για αντιγραφή." };
-    }
+  const { rows: source } = await client.query<NewSession>(
+    `SELECT ${SESSION_TO_COPY}
+     FROM class_sessions s
+     WHERE s.starts_at >= $1::date AND s.starts_at < $1::date + $2::int
+     ORDER BY s.starts_at`,
+    [addDays(week, -7), TRAINING_DAYS],
+  );
+  if (source.length === 0) {
+    return { error: "Η προηγούμενη εβδομάδα δεν έχει μαθήματα για αντιγραφή." };
+  }
 
-    let added = 0;
-    for (const s of source) {
-      const day = addDays(s.day, 7);
-      if (await overlappingSession(client, day, s.start_time, s.end_time)) continue;
+  let added = 0;
+  for (const s of source) {
+    const day = addDays(s.day, 7);
+    if (await overlappingSession(client, day, s.start_time, s.end_time)) continue;
 
-      await insertSession(client, { ...s, day });
-      added += 1;
-    }
+    await insertSession(client, { ...s, day });
+    added += 1;
+  }
 
-    const skipped = source.length - added;
-    if (added === 0) {
-      return { notice: "Αυτή η εβδομάδα είναι ήδη ίδια με την προηγούμενη." };
-    }
-    return {
-      notice:
-        skipped === 0
-          ? `Αντιγράφηκαν μαθήματα: ${added}.`
-          : `Αντιγράφηκαν μαθήματα: ${added}. Ώρες που είχαν ήδη μάθημα και έμειναν ως είχαν: ${skipped}.`,
-    };
-  });
+  const skipped = source.length - added;
+  if (added === 0) {
+    return { notice: "Αυτή η εβδομάδα είναι ήδη ίδια με την προηγούμενη." };
+  }
+  return {
+    notice:
+      skipped === 0
+        ? `Αντιγράφηκαν μαθήματα: ${added}.`
+        : `Αντιγράφηκαν μαθήματα: ${added}. Ώρες που είχαν ήδη μάθημα και έμειναν ως είχαν: ${skipped}.`,
+  };
 }
 
 /** Deletes a class nobody ever booked, or says why not. */
-export async function deleteSession(id: number): Promise<FormError | undefined> {
-  const deleted = await db()
+export async function deleteSession(
+  id: number,
+  runner: Queryable = db(),
+): Promise<FormError | undefined> {
+  const deleted = await runner
     .query("DELETE FROM class_sessions WHERE id = $1", [id])
     .catch((err: unknown) => {
       if (hasPgCode(err, "23503")) return null;
@@ -544,7 +577,7 @@ export async function deleteSession(id: number): Promise<FormError | undefined> 
   if (deleted === null) {
     return {
       error:
-        "Το μάθημα έχει κρατήσεις και δεν μπορεί να διαγραφεί. Ακύρωσέ το από το πρόγραμμα.",
+        "Το μάθημα έχει κρατήσεις και δεν μπορεί να διαγραφεί. Ακύρωσέ το αντί να το διαγράψεις.",
     };
   }
   return deleted.rowCount === 0 ? { error: "Άγνωστο μάθημα." } : undefined;

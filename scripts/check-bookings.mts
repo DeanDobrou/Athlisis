@@ -27,6 +27,7 @@ const {
   bookingCandidates,
   bookMember,
   cancelBooking,
+  cancelOwnBooking,
   cancelSession,
   checkInBooking,
   checkInByMember,
@@ -639,7 +640,7 @@ await run(async () => {
     const walkIn = await booked(walker, started);
     check(walkIn.ok, "staff still can, which is how a walk-in is recorded");
     check(
-      !(await cancelBooking(client, walkIn.bookingId, walker)).ok,
+      !(await cancelOwnBooking(client, walkIn.bookingId, walker)).ok,
       "and a member cannot cancel a class that has started",
     );
 
@@ -647,7 +648,7 @@ await run(async () => {
     const justInTime = await bookMember(client, early, soon, app);
     check(justInTime.ok, "a member can book until the class starts");
     const lastHour = Number(justInTime.ok && justInTime.bookingId);
-    const refused = await cancelBooking(client, lastHour, early);
+    const refused = await cancelOwnBooking(client, lastHour, early);
     check(
       !refused.ok &&
         refused.error.includes(String(MEMBER_CANCEL_CUTOFF_MINUTES)) &&
@@ -664,7 +665,7 @@ await run(async () => {
     const ahead = await bookMember(client, packer, later, app);
     const aheadId = Number(ahead.ok && ahead.bookingId);
     check(
-      (await cancelBooking(client, aheadId, packer)).ok &&
+      (await cancelOwnBooking(client, aheadId, packer)).ok &&
         (await visitsOf(pack)) === 5,
       "a member can cancel more than an hour ahead, and gets the visit back",
     );
@@ -672,7 +673,7 @@ await run(async () => {
     const other = await covered("app-other");
     const theirs = await bookMember(client, other, later, app);
     const theirsId = Number(theirs.ok && theirs.bookingId);
-    const stolen = await cancelBooking(client, theirsId, packer);
+    const stolen = await cancelOwnBooking(client, theirsId, packer);
     check(
       !stolen.ok &&
         stolen.error === "Άγνωστη κράτηση." &&
@@ -692,7 +693,7 @@ await run(async () => {
       !gated.ok && gated.error.startsWith("Εκκρεμεί"),
       "and while it is unpaid, the next booking is refused in the member's wording",
     );
-    const takenBack = await cancelBooking(
+    const takenBack = await cancelOwnBooking(
       client,
       Number(promised.ok && promised.bookingId),
       promiser,

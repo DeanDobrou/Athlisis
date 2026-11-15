@@ -23,9 +23,12 @@ export async function createSession(
 ): Promise<SessionFormState> {
   await requireAdmin();
 
-  const result = await classes.createSession(
-    formFields(formData),
-    formData.getAll("class_type_ids"),
+  const result = await withTransaction((client) =>
+    classes.createSession(
+      client,
+      formFields(formData),
+      formData.getAll("class_type_ids"),
+    ),
   );
   if ("error" in result) return result;
 
@@ -42,10 +45,13 @@ export async function updateSession(
   const id = parseId(String(formData.get("id") ?? ""));
   if (id === null) return { error: "Άγνωστο μάθημα." };
 
-  const result = await classes.updateSession(
-    id,
-    formFields(formData),
-    formData.getAll("class_type_ids"),
+  const result = await withTransaction((client) =>
+    classes.updateSession(
+      client,
+      id,
+      formFields(formData),
+      formData.getAll("class_type_ids"),
+    ),
   );
   if ("error" in result) return result;
 
@@ -99,9 +105,12 @@ export async function copySession(
   const id = parseId(rawId);
   if (id === null) return { error: "Άγνωστο μάθημα." };
 
-  const result = await classes.copySession(id);
-  if (!result) revalidatePath("/schedule");
-  return result;
+  const result = await withTransaction((client) =>
+    classes.copySession(client, id),
+  );
+  if ("error" in result) return result;
+  revalidatePath("/schedule");
+  return undefined;
 }
 
 export async function copyLastWeek(
@@ -109,8 +118,10 @@ export async function copyLastWeek(
 ): Promise<ActionResult> {
   await requireAdmin();
 
-  const result = await classes.copyLastWeek(week);
-  if (!(result && "error" in result)) revalidatePath("/schedule");
+  const result = await withTransaction((client) =>
+    classes.copyLastWeek(client, week),
+  );
+  if (!("error" in result)) revalidatePath("/schedule");
   return result;
 }
 

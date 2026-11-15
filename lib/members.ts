@@ -1,7 +1,6 @@
 import "server-only";
 
 import { endsSessions, type Role } from "@/lib/auth";
-import { HOLDS_A_PLACE, PAYING_ORDER } from "@/lib/bookings";
 import { listQuiet } from "@/lib/dashboard";
 import {
   db,
@@ -16,7 +15,7 @@ import {
 import { escapeHtml, gymName, sendEmail } from "@/lib/email";
 import { issueCode, spendCode } from "@/lib/email-codes";
 import { isRealDate, todayInGym } from "@/lib/gym-time";
-import { countMemberships, coversDate, owes } from "@/lib/memberships";
+import { countMemberships } from "@/lib/memberships";
 import {
   generatePassword,
   hashPassword,
@@ -24,10 +23,16 @@ import {
   verifyPassword,
 } from "@/lib/password";
 import {
-  type ActionResult,
+  coversWithVisit,
+  HOLDS_A_PLACE,
+  owes,
+  PAYING_ORDER,
+} from "@/lib/rules";
+import {
   type Fields,
   type FormError,
   parseId,
+  patchedFields,
 } from "@/lib/utils";
 
 const APP_STORE_URL = "https://apps.apple.com/gr/app/as-athlisis/id6828026459?l=el";
@@ -265,6 +270,7 @@ export async function issueTemporaryPassword(runner: Queryable, id: number) {
 export type MemberRow = Member & {
   covering: {
     plan_name: string;
+    starts_on: string;
     ends_on: string | null;
     visits_remaining: number | null;
   } | null;
@@ -286,11 +292,11 @@ async function memberRows(
   const { rows } = await runner.query<MemberRow>(
     `SELECT ${COLUMNS},
        (SELECT json_build_object('plan_name', p.name,
+                 'starts_on', to_char(m.starts_on, 'YYYY-MM-DD'),
                  'ends_on', to_char(m.ends_on, 'YYYY-MM-DD'),
                  'visits_remaining', m.visits_remaining)
         FROM memberships m JOIN plans p ON p.id = m.plan_id
-        WHERE m.user_id = u.id AND ${coversDate("current_date")}
-          AND (m.visits_remaining IS NULL OR m.visits_remaining > 0)
+        WHERE m.user_id = u.id AND ${coversWithVisit("current_date")}
         ORDER BY ${PAYING_ORDER} LIMIT 1) AS covering,
        (SELECT json_build_object('id', m.id::text, 'amount_cents', m.amount_cents,
                  'starts_on', to_char(m.starts_on, 'YYYY-MM-DD'))
@@ -322,7 +328,7 @@ export type MemberCounts = {
 
 /**
  * The phone's Μέλη: members matching `q` in `filter` (all, quiet, inactive or
- * admins), and how many each filter holds.
+ * admins), and how many of the matches each filter holds.
  *
  * shortcut: not paged; page it past a few hundred members.
  */
@@ -331,29 +337,26 @@ export async function adminMembers(
   q: string,
   runner: Queryable = db(),
 ): Promise<{ members: MemberRow[]; counts: MemberCounts }> {
-  const quiet = (await listQuiet(runner)).map((r) => r.id);
-  const only =
-    filter === "quiet"
-      ? "u.id = ANY($2::bigint[])"
-      : filter === "inactive"
-        ? "u.status = 'inactive'"
-        : filter === "admins"
-          ? "u.role = 'admin'"
-          : "true";
-  const pattern = `%${likeLiteral(q.trim())}%`;
-
-  const members = await memberRows(
-    runner,
-    `${only} AND ${memberSearch("$1")}`,
-    filter === "quiet" ? [pattern, quiet] : [pattern],
-  );
-  const { rows } = await runner.query<Omit<MemberCounts, "quiet">>(
-    `SELECT count(*)::int AS "all",
-            count(*) FILTER (WHERE status = 'inactive')::int AS inactive,
-            count(*) FILTER (WHERE role = 'admin')::int AS admins
-     FROM users`,
-  );
-  return { members, counts: { ...rows[0], quiet: quiet.length } };
+  const quiet = new Set((await listQuiet(runner)).map((r) => r.id));
+  const rows = await memberRows(runner, memberSearch("$1"), [
+    `%${likeLiteral(q.trim())}%`,
+  ]);
+  const lists = {
+    all: rows,
+    quiet: rows.filter((m) => quiet.has(m.id)),
+    inactive: rows.filter((m) => m.status === "inactive"),
+    admins: rows.filter((m) => m.role === "admin"),
+  };
+  const key = Object.hasOwn(lists, filter) ? (filter as keyof typeof lists) : "all";
+  return {
+    members: lists[key],
+    counts: {
+      all: rows.length,
+      quiet: lists.quiet.length,
+      inactive: lists.inactive.length,
+      admins: lists.admins.length,
+    },
+  };
 }
 
 /** One member as the phone's card shows them, or null. */
@@ -378,7 +381,7 @@ export async function createMember(
   sendWelcome: boolean,
 ): Promise<FormError | { id: string; welcome: "sent" | "failed" | null }> {
   const f = parseMemberFields(get);
-  const invalid = memberFieldsProblem(f);
+  const invalid = roleProblem(get) ?? memberFieldsProblem(f);
   if (invalid) return invalid;
 
   const isAdmin = f.role === "admin";
@@ -428,7 +431,9 @@ export async function createMember(
  * Emails an existing member the welcome email with a new temporary password.
  * The new password is kept only if the email went out.
  */
-export async function resendWelcomeEmail(id: number): Promise<ActionResult> {
+export async function resendWelcomeEmail(
+  id: number,
+): Promise<{ error: string } | { notice: string }> {
   try {
     const sent = await withTransaction(async (client) => {
       const issued = await issueTemporaryPassword(client, id);
@@ -499,6 +504,14 @@ async function saveUser(
   return undefined;
 }
 
+/** The refusal for a role that is neither member nor admin, or null. */
+function roleProblem(get: Fields): Required<FormError> | null {
+  const role = get("role").trim();
+  return role === "member" || role === "admin"
+    ? null
+    : { field: "role", error: "Διάλεξε ρόλο." };
+}
+
 /** Saves a member's details, role and status; `adminId` cannot take away their own admin rights. */
 export async function updateMember(
   id: number,
@@ -507,10 +520,13 @@ export async function updateMember(
   runner: Queryable = db(),
 ): Promise<FormError | undefined> {
   const f = parseMemberFields(get);
-  const invalid = memberFieldsProblem(f);
+  const invalid = roleProblem(get) ?? memberFieldsProblem(f);
   if (invalid) return invalid;
 
-  const status = get("status") === "inactive" ? "inactive" : "active";
+  const status = get("status").trim();
+  if (status !== "active" && status !== "inactive") {
+    return { field: "status", error: "Διάλεξε κατάσταση." };
+  }
   if (id === adminId && (status === "inactive" || f.role !== "admin")) {
     return { error: "Δεν μπορείς να αφαιρέσεις τα δικά σου δικαιώματα διαχειριστή." };
   }
@@ -529,13 +545,6 @@ export async function patchMember(
   adminId: number,
   runner: Queryable,
 ): Promise<FormError | undefined> {
-  const allowed = { role: ["member", "admin"], status: ["active", "inactive"] };
-  for (const [field, values] of Object.entries(allowed)) {
-    if (Object.hasOwn(patch, field) && !values.includes(patch[field] as string)) {
-      return { field, error: "Μη έγκυρο αίτημα." };
-    }
-  }
-
   await runner.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [id]);
   const was = await getMember(String(id), runner);
   if (!was) return { error: "Άγνωστο μέλος." };
@@ -546,11 +555,12 @@ export async function patchMember(
     };
   }
 
-  const get: Fields = (key) => {
-    const v = Object.hasOwn(patch, key) ? patch[key] : was[key as keyof Member];
-    return typeof v === "string" ? v : "";
-  };
-  return updateMember(id, get, adminId, runner);
+  return updateMember(
+    id,
+    patchedFields(patch, { ...was, password: "" }),
+    adminId,
+    runner,
+  );
 }
 
 /** Saves an admin's own details, leaving their role and status alone. */

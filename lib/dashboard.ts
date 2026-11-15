@@ -1,10 +1,13 @@
 import "server-only";
 
-import { HOLDS_A_PLACE } from "@/lib/bookings";
 import { type ClassRoster, listTodayRosters } from "@/lib/class-sessions";
 import { db, type Queryable } from "@/lib/db";
 import type { MembershipState } from "@/lib/enums";
-import { coversDate, membershipState } from "@/lib/memberships";
+import {
+  coversWithVisit,
+  HOLDS_A_PLACE,
+  membershipState,
+} from "@/lib/rules";
 
 /**
  * The reads behind "Με μια ματιά". Every one of them answers "who needs me",
@@ -26,6 +29,7 @@ import { coversDate, membershipState } from "@/lib/memberships";
 export const QUIET_DAYS = 7;
 export const RENEWAL_DAYS = 7;
 export const LOW_VISITS = 2;
+export const LAPSED_DAYS = 30;
 
 export type OwedRow = {
   id: string;
@@ -74,7 +78,9 @@ export type RenewalRow = {
  * Only the member's newest membership counts - a renewal is a second row with
  * a later start, and once it exists the old one is history, not a warning. An
  * unpaid row is left out because it is already in the owed list, and an
- * inactive member is not chased at all.
+ * inactive member is not chased at all. One that ran out more than
+ * LAPSED_DAYS ago, by its end date or for a pack by its last class, is left
+ * out too.
  */
 export async function listRenewals(
   runner: Queryable = db(),
@@ -100,8 +106,14 @@ export async function listRenewals(
      WHERE l.state IN ('active', 'completed')
        AND ((l.ends_on IS NOT NULL AND l.ends_on <= current_date + $1::int)
          OR (l.visits_remaining IS NOT NULL AND l.visits_remaining <= $2::int))
+       AND (l.ends_on IS NULL OR l.ends_on >= current_date - $3::int)
+       AND (l.ends_on IS NOT NULL OR l.visits_remaining IS DISTINCT FROM 0
+         OR EXISTS (SELECT 1 FROM bookings b
+                    JOIN class_sessions s ON s.id = b.class_session_id
+                    WHERE b.membership_id = l.id AND b.status IN ${HOLDS_A_PLACE}
+                      AND s.starts_at >= current_date - $3::int))
      ORDER BY l.ends_on NULLS LAST, l.visits_remaining NULLS LAST, u.last_name`,
-    [RENEWAL_DAYS, LOW_VISITS],
+    [RENEWAL_DAYS, LOW_VISITS, LAPSED_DAYS],
   );
   return rows;
 }
@@ -154,7 +166,7 @@ export type QuietRow = {
  * anyone says they are leaving, and with scores and the leaderboard deferred
  * this is the only retention signal the MVP has.
  *
- * Coverage today is required, through coversDate() rather than a second
+ * Coverage today is required, through coversWithVisit() rather than a second
  * definition of its own. That is what keeps the list finite: somebody with no
  * membership is not quiet, they have gone, and chasing them is a different job
  * with a different message. Without it every member who ever drifted away sits
@@ -185,7 +197,7 @@ export async function listQuiet(
        AND u.created_at < now() - ($1::int * interval '1 day')
        AND EXISTS (
          SELECT 1 FROM memberships m
-         WHERE m.user_id = u.id AND ${coversDate("current_date")}
+         WHERE m.user_id = u.id AND ${coversWithVisit("current_date")}
        )
        AND NOT EXISTS (
          SELECT 1 FROM bookings ub

@@ -18,19 +18,23 @@ import {
   WED,
 } from "./fixtures.mts";
 
-const { cancelBooking, visitsAfterEdit, voidUnpaidMembership } = await import(
+const { cancelBooking, voidUnpaidMembership } = await import(
   "@/lib/bookings"
 );
 const {
+  adminMemberships,
   findOverlap,
   getMembershipDetail,
+  hasCoverageToday,
   memberHistory,
   memberMemberships,
-  membershipState,
+  visitsAfterEdit,
   patchMembership,
+  postMembership,
   updateMembership,
 } = await import("@/lib/memberships");
-const { formatDate, todayInGym } = await import("@/lib/gym-time");
+const { addDays, formatDate, todayInGym } = await import("@/lib/gym-time");
+const { membershipState } = await import("@/lib/rules");
 
 await run(async () => {
   const pack1 = await plan(1, 1000);
@@ -303,13 +307,16 @@ await run(async () => {
     );
 
     const badPaid = await patch({ paid: "yes" });
-    const badAmount = await patch({ amount: 60 });
+    const badAmount = await patch({ amount: true });
+    const asNumber = await patch({ amount: 55 });
     check(
       "error" in badPaid &&
         badPaid.field === "paid" &&
         "error" in badAmount &&
-        badAmount.field === "amount",
-      "a paid that is not true or false, or an amount that is not text, is refused under its field",
+        badAmount.field === "amount" &&
+        !("error" in asNumber) &&
+        (await detail())?.amount_cents === 5500,
+      "a paid that is not true or false, or an amount that is neither text nor a number, is refused under its field",
     );
     const missing = await patchMembership(client, 0, { paid: true }, staff);
     check(
@@ -452,6 +459,99 @@ await run(async () => {
     check(
       (await memberHistory(u, "not-a-cursor", client)) === null,
       "a made-up cursor is refused",
+    );
+  }
+
+  // ----- the phone's Συνδρομές, and coverage today ---------------------
+  {
+    const today = todayInGym();
+    const month = await plan(null, 6000, "monthly");
+    const pack = await plan(10, 7000);
+    const owing = await user("w9-owing");
+    const unpaid = await newId(
+      `INSERT INTO memberships (user_id, plan_id, starts_on, ends_on, amount_cents)
+       VALUES ($1, $2, $3, $4, 6000) RETURNING id`,
+      [owing, month, today, addDays(today, 30)],
+    );
+    const ending = await user("w9-ending");
+    const endingSoon = await membership(
+      ending,
+      month,
+      null,
+      addDays(today, -27),
+      addDays(today, 3),
+    );
+    const lapsed = await user("w9-lapsed");
+    await membership(lapsed, month, null, addDays(today, -70), addDays(today, -40));
+    const usedUp = await user("w9-used-up");
+    await membership(usedUp, pack, 0, addDays(today, -20));
+
+    const list = async (filter: string, q = "w9-", p = "") =>
+      adminMemberships(filter, p, q, client);
+    const ids = async (filter: string) =>
+      (await list(filter)).memberships.map((m) => Number(m.id)).join();
+    const all = await list("all");
+    check(
+      (await ids("unpaid")) === String(unpaid) && all.owed_cents === 6000,
+      "the unpaid filter holds what is owed, and the total adds it up",
+    );
+    check(
+      (await ids("ending")) === String(endingSoon) &&
+        (await ids("active")) === String(endingSoon),
+      "ending holds a month about to end, not one that ran out long ago",
+    );
+    check(
+      JSON.stringify(all.counts) ===
+        JSON.stringify({ unpaid: 1, ending: 1, active: 1, all: 4 }),
+      "each filter counts its own, and all counts everything",
+    );
+    check(
+      (await list("all", "w9-owing")).memberships.length === 1 &&
+        (await list("all", "w9-", String(pack))).memberships.length === 1,
+      "the search and the plan narrow the list",
+    );
+
+    check(
+      (await hasCoverageToday(ending, client)) &&
+        (await hasCoverageToday(owing, client)) &&
+        !(await hasCoverageToday(usedUp, client)),
+      "coverage today needs a visit left: a used-up pack is none, an unpaid month still is",
+    );
+
+    const fresh = await user("w9-fresh");
+    const form = {
+      user_id: String(fresh),
+      plan_id: String(month),
+      status: "active",
+      starts_on: today,
+      amount: "60",
+      method: "cash",
+    };
+    const made = await postMembership(client, { ...form, paid: true }, owing);
+    const saved =
+      "id" in made
+        ? await one<{ paid_on: string; recorded_by: string }>(
+            `SELECT to_char(paid_on, 'YYYY-MM-DD') AS paid_on, recorded_by
+             FROM memberships WHERE id = $1`,
+            [made.id],
+          )
+        : null;
+    check(
+      saved?.paid_on === today && Number(saved?.recorded_by) === owing,
+      "one sent paid is collected today, by whoever sent it",
+    );
+    const clash = await postMembership(
+      client,
+      { ...form, starts_on: addDays(today, 5) },
+      owing,
+    );
+    const odd = await postMembership(client, { ...form, paid: "yes" }, owing);
+    check(
+      "field" in clash &&
+        clash.field === "starts_on" &&
+        "field" in odd &&
+        odd.field === "paid",
+      "an overlapping one is refused on the start date, and a paid that is not true or false is refused",
     );
   }
 });

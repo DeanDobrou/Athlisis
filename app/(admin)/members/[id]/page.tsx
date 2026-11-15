@@ -38,7 +38,7 @@ export default async function MemberPage({
   const memberships = await listMembershipsForMember(Number(member.id));
   // Not derived from the badges: an unpaid membership covers today but reads
   // as Unpaid rather than Active, so counting Active badges calls a member
-  // training on a promise uncovered. coversDate() is the only definition.
+  // training on a promise uncovered. coversWithVisit() is the only definition.
   const covered = await hasCoverageToday(Number(member.id));
 
   const isSelf = Number(member.id) === admin.userId;

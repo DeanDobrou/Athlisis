@@ -1,5 +1,6 @@
 import { fail, jsonBody, refused, requireAdminApi } from "@/lib/api";
 import { adminMembers, createMember } from "@/lib/members";
+import { jsonFields } from "@/lib/utils";
 
 /** Members matching `q` in `filter` (all, quiet, inactive or admins), with the count of each filter. */
 export async function GET(request: Request) {
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   if (!body) return fail("Μη έγκυρο αίτημα.");
 
   const result = await createMember(
-    (key) => (typeof body[key] === "string" ? body[key] : ""),
+    jsonFields(body),
     body.send_welcome_email === true,
   );
   if ("error" in result) return refused(result);

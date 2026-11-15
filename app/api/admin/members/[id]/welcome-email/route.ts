@@ -14,6 +14,6 @@ export async function POST(
   if (id === null) return fail("Άγνωστο μέλος.", 404);
 
   const result = await resendWelcomeEmail(id);
-  if (result && "error" in result) return refused(result);
-  return Response.json(result ?? { ok: true });
+  if ("error" in result) return refused(result);
+  return Response.json(result);
 }

@@ -276,7 +276,7 @@ sat unused were dropped - adding a processor later is an additive
 nothing to gain by carrying five dead columns.
 
 **The membership period is the source of truth for coverage**, not the payment
-history. One predicate decides it, `coversDate()` in `lib/memberships.ts`, and
+history. One predicate decides it, `coversDate()` in `lib/rules.ts`, and
 all three columns matter:
 
 ```sql
@@ -939,8 +939,10 @@ Cloudflare.
 | `db/migrations/003_demo_admin.sql` | the admin `demo@admin.com` | applied |
 | `db/migrations/004_monthly_plan_unlimited.sql` | the 60 euro monthly plan has no visit limit | applied |
 | `lib/db.ts` | single pool, `withTransaction`, `greekFold()` | done |
+| `lib/rules.ts` | the SQL every `lib` file shares: `HOLDS_A_PLACE`, `PAYING_ORDER`, `coversDate()`, `coversWithVisit()`, `owes()`, `membershipState()`, `periodEndsOn()` and the member lock `lockMemberOf()`; it imports nothing from `lib`, so no two files import each other to reach them | done |
 | `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8); `bookingCandidates()`, what booking each member into a class would do, for the phone's add sheet | done |
 | `scripts/check-bookings.mts` | `npm run check:bookings`: every booking rule against the real database, rolled back | done |
+| `scripts/check-classes.mts` | `npm run check:classes`: the class writes (create, edit, copy, copy last week, restore, delete) inside one rolled-back transaction, which is why they take the caller's client | done |
 | `scripts/check-memberships.mts` | `npm run check:memberships`: the membership rules the same way; fixtures shared through `scripts/fixtures.mts` | done |
 | `scripts/check-members.mts` | `npm run check:members`: the phone's member list, its summaries and filters, and saving only the fields sent | done |
 | `app/(admin)/bookings/page.tsx` | Κρατήσεις: loads the week and renders the board | done |
@@ -964,6 +966,9 @@ Cloudflare.
 | `app/api/admin/sessions/[id]/candidates/route.ts` | the phone's add-member sheet: `bookingCandidates()` for `?q=`; checked by `npm run check:bookings`, which books every candidate to prove the status right | done |
 | `app/api/admin/bookings/route.ts`, `app/api/admin/bookings/[id]/route.ts` | `POST` is the staff path of `bookMember()`; `DELETE` is `cancelBooking()`, replying with the membership that paid and what it still owes once nothing is booked on it; `PATCH` is `moveBooking()` | done |
 | `app/api/admin/members/route.ts`, `app/api/admin/members/[id]/route.ts`, `app/api/admin/members/[id]/welcome-email/route.ts` | the phone's Μέλη: `GET` is `adminMembers()` for `?filter=` and `?q=`, `POST` is `createMember()`; one member's `GET` is `getMemberRow()` with `listMembershipsForMember()`, `PATCH` is `patchMember()` in a transaction, which refuses a role or status it does not know, and replies the same way, `DELETE` is `deleteMember()`; `welcome-email` is `resendWelcomeEmail()` | done |
+| `app/api/admin/memberships/route.ts` | the phone's Συνδρομές: `GET` is `adminMemberships()` for `?filter=` (unpaid, ending, active, all), `?plan=` and `?q=`, with each filter's count, the total owed, `monthTake()` and every plan; ending is `listRenewals()`, which leaves out a membership that ran out more than 30 days ago, by its end date or for a pack by its last class, since that member has stopped coming rather than forgotten to renew; `POST` is `postMembership()`, the web form's fields with `paid: true` for collected today, replying 201 with the new id; checked by `npm run check:memberships` | done |
+| `app/api/admin/class-types/route.ts` | the class form's choices: `listClassTypes()` and the usual slots from `lib/slots.ts` | done |
+| `app/api/admin/sessions/route.ts`, `app/api/admin/sessions/[id]/route.ts`, `app/api/admin/sessions/[id]/copy/route.ts`, `app/api/admin/sessions/[id]/cancel/route.ts`, `app/api/admin/sessions/[id]/restore/route.ts`, `app/api/admin/week/copy/route.ts` | class management: `POST` is `createSession()`, replying with the new id; `PATCH` is `updateSession()` from the whole form, as the web saves it, and replies like `GET`; `DELETE` is `deleteSession()`; `copy` is `copySession()`, replying with the copy's id and a notice naming its slot, `cancel` is `cancelSession()` with its notice, `restore` is `restoreSession()`; `week/copy` is `copyLastWeek()` for the week of `start`; a class type deleted while the form was open is refused under `class_type_ids`, its siblings locked until the save; checked by `npm run check:classes` | done |
 | `proxy.ts` | optimistic route guard (Next 16 renamed `middleware`) | done |
 | `app/actions/auth.ts` | `login` / `logout` Server Actions | done |
 | `lib/members.ts` | member queries and writes: create, update, delete with its guards, welcome email, the admin's own profile; for the phone, `adminMembers()` (the Μέλη list with its filters, their counts and each member's coverage summary), `getMemberRow()` (one member the same way) and `patchMember()` (saves only the fields sent) | done |
@@ -986,7 +991,7 @@ Cloudflare.
 | `components/breadcrumbs.tsx` | the trail in the admin header, labelled with the sidebar's titles | done |
 | `lib/breadcrumbs.ts` | turns a URL into crumbs; an id links only where its page exists; self-check with `node lib/breadcrumbs.ts` | done |
 | `components/ui/*` | shadcn/ui primitives | done |
-| `lib/utils.ts` | `cn()` class helper, `parseId()` for every id taken from a URL or form, and `fold()` for Greek search in the browser | done |
+| `lib/utils.ts` | `cn()` class helper, `parseId()` for every id taken from a URL or form, `jsonFields()` to read an API body like a form (a number reads as its text), `patchedFields()` to read one over the stored values, and `fold()` for Greek search in the browser | done |
 | `db/migrations.ts` | mobile SQLite migrations + runner | not written |
 
 **Why the auth check is not in `app/(admin)/layout.tsx`.** Layouts do not
