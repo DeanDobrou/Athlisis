@@ -31,6 +31,7 @@ function pageHref(filter: MembershipFilter, page: number): string {
   if (filter.q) params.set("q", filter.q);
   if (filter.state && filter.state !== CURRENT_FILTER) params.set("state", filter.state);
   if (filter.plan) params.set("plan", filter.plan);
+  if (filter.paid) params.set("paid", filter.paid);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
   return query ? `/memberships?${query}` : "/memberships";
@@ -51,7 +52,9 @@ export default async function MembershipsPage({
     listPlans(),
   ]);
 
-  const filtered = Boolean(filter.q || filter.plan || filter.state !== "all");
+  const filtered = Boolean(
+    filter.q || filter.plan || filter.paid || filter.state !== "all",
+  );
 
   return (
     <div className="space-y-6">
@@ -59,6 +62,7 @@ export default async function MembershipsPage({
         q={filter.q ?? ""}
         state={filter.state}
         plan={filter.plan ?? ""}
+        paid={filter.paid ?? ""}
         plans={plans}
       />
 

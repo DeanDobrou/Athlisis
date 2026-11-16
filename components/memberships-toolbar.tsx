@@ -13,10 +13,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { CURRENT_FILTER, MEMBERSHIP_STATES } from "@/lib/enums";
+import {
+  CURRENT_FILTER,
+  MEMBERSHIP_STATES,
+  PAYMENT_FILTERS,
+} from "@/lib/enums";
 import type { Plan } from "@/lib/plans";
 
-type Filters = { q: string; state: string; plan: string };
+type Filters = { q: string; state: string; plan: string; paid: string };
 
 const ANY = "all";
 
@@ -31,11 +35,14 @@ const STATE_ITEMS = {
   ...Object.fromEntries(STATE_OPTIONS),
 };
 
+const PAID_ITEMS = { [ANY]: "Πληρωμή", ...PAYMENT_FILTERS };
+
 function toQuery(f: Filters): string {
   const params = new URLSearchParams();
   if (f.q) params.set("q", f.q);
   if (f.state && f.state !== CURRENT_FILTER) params.set("state", f.state);
   if (f.plan) params.set("plan", f.plan);
+  if (f.paid) params.set("paid", f.paid);
   return params.toString();
 }
 
@@ -43,26 +50,27 @@ export function MembershipsToolbar({
   q,
   state,
   plan,
+  paid,
   plans,
 }: Filters & { plans: Plan[] }) {
   const router = useRouter();
   const pathname = usePathname();
   const [isPending, startTransition] = useTransition();
 
-  const [filters, setFilters] = useState<Filters>({ q, state, plan });
+  const [filters, setFilters] = useState<Filters>({ q, state, plan, paid });
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(debounce.current), []);
 
   // Takes the URL's filters when it changes to something this toolbar did not send.
-  const url = toQuery({ q, state, plan });
+  const url = toQuery({ q, state, plan, paid });
   const [seen, setSeen] = useState(url);
   const [sent, setSent] = useState(url);
   if (url !== seen) {
     setSeen(url);
     if (url !== sent) {
       setSent(url);
-      setFilters({ q, state, plan });
+      setFilters({ q, state, plan, paid });
     }
   }
 
@@ -86,22 +94,31 @@ export function MembershipsToolbar({
     debounce.current = setTimeout(() => navigate(next), 300);
   }
 
-  function setChoice(key: keyof Filters, value: string) {
-    const next = { ...filters, [key]: value };
+  function setChoice(change: Partial<Filters>) {
+    const next = { ...filters, ...change };
     setFilters(next);
     clearTimeout(debounce.current);
     navigate(next);
   }
 
+  // The default Active & Scheduled view would hide unpaid rows, so a payment choice lifts it.
+  function setPaid(value: string) {
+    const lift = value && filters.state === CURRENT_FILTER;
+    setChoice(lift ? { paid: value, state: ANY } : { paid: value });
+  }
+
   function reset() {
-    const none = { q: "", state: CURRENT_FILTER, plan: "" };
+    const none = { q: "", state: CURRENT_FILTER, plan: "", paid: "" };
     clearTimeout(debounce.current);
     setFilters(none);
     navigate(none);
   }
 
   const hasFilters = Boolean(
-    filters.q || filters.plan || filters.state !== CURRENT_FILTER,
+    filters.q ||
+      filters.plan ||
+      filters.paid ||
+      filters.state !== CURRENT_FILTER,
   );
 
   return (
@@ -130,10 +147,27 @@ export function MembershipsToolbar({
           className="min-w-56 flex-1"
         />
         <Select
+          items={PAID_ITEMS}
+          value={filters.paid || ANY}
+          onValueChange={(value) => setPaid(value === ANY ? "" : String(value))}
+        >
+          <SelectTrigger className="w-52" aria-label="Φίλτρο πληρωμής">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY}>Όλες οι πληρωμές</SelectItem>
+            {Object.entries(PAYMENT_FILTERS).map(([value, label]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
           items={planItems}
           value={filters.plan || ANY}
           onValueChange={(value) =>
-            setChoice("plan", value === ANY ? "" : String(value))
+            setChoice({ plan: value === ANY ? "" : String(value) })
           }
         >
           <SelectTrigger className="w-40" aria-label="Φίλτρο πακέτου">
@@ -151,7 +185,7 @@ export function MembershipsToolbar({
         <Select
           items={STATE_ITEMS}
           value={filters.state}
-          onValueChange={(value) => setChoice("state", String(value))}
+          onValueChange={(value) => setChoice({ state: String(value) })}
         >
           <SelectTrigger className="w-64" aria-label="Φίλτρο κατάστασης">
             <SelectValue />

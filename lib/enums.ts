@@ -69,6 +69,16 @@ export const MEMBERSHIP_STATES: Record<MembershipState, string> = {
 /** The memberships grid's filter for Active and Scheduled together, and the one it opens on. */
 export const CURRENT_FILTER = "current";
 
+/** The memberships grid's payment filter, one per thing the Πληρωμή column shows. */
+export const PAYMENT_FILTERS = {
+  unpaid: "Απλήρωτη",
+  free: "Δωρεάν",
+  later: "Θα πληρώσει αργότερα",
+  paid: "Πληρωμένη",
+};
+
+export type PaymentFilter = keyof typeof PAYMENT_FILTERS;
+
 export function isMembershipState(value: string): value is MembershipState {
   return Object.hasOwn(MEMBERSHIP_STATES, value);
 }

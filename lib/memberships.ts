@@ -20,6 +20,7 @@ import {
   type BillingInterval,
   type MembershipState,
   type MembershipStatus,
+  type PaymentFilter,
   type PaymentMethod,
 } from "@/lib/enums";
 import { formatDate, isRealDate, todayInGym } from "@/lib/gym-time";
@@ -319,7 +320,16 @@ export type MembershipFilter = {
   q?: string;
   state?: string;
   plan?: string;
+  paid?: string;
   page?: string;
+};
+
+/** Each payment filter as SQL, matching what the grid's Πληρωμή column shows. */
+export const PAYMENT_WHERE: Record<PaymentFilter, string> = {
+  unpaid: "m.paid_on IS NULL",
+  free: "m.amount_cents = 0",
+  later: "m.amount_cents > 0 AND m.paid_on > current_date",
+  paid: "m.amount_cents > 0 AND m.paid_on <= current_date",
 };
 
 export async function listMemberships(
@@ -385,7 +395,7 @@ export async function adminMemberships(
   };
 }
 
-/** The FROM and WHERE for the memberships matching `filter`'s search, state and plan. */
+/** The FROM and WHERE for the memberships matching `filter`'s search, state, plan and payment. */
 function filteredFrom(filter: MembershipFilter): {
   from: string;
   values: unknown[];
@@ -407,6 +417,9 @@ function filteredFrom(filter: MembershipFilter): {
   if (Number.isSafeInteger(planId) && planId > 0) {
     values.push(planId);
     where.push(`m.plan_id = $${values.length}`);
+  }
+  if (filter.paid && Object.hasOwn(PAYMENT_WHERE, filter.paid)) {
+    where.push(PAYMENT_WHERE[filter.paid as PaymentFilter]);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";

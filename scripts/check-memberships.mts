@@ -30,6 +30,7 @@ const {
   memberMemberships,
   visitsAfterEdit,
   patchMembership,
+  PAYMENT_WHERE,
   postMembership,
   updateMembership,
 } = await import("@/lib/memberships");
@@ -637,5 +638,38 @@ await run(async () => {
         odd.field === "paid",
       "an overlapping one is refused on the start date, and a paid that is not true or false is refused",
     );
+  }
+
+  // ----- the grid's payment filter --------------------------------------
+  {
+    const u = await user("pay-filter");
+    const today = todayInGym();
+    const shapes: [string, number, string | null][] = [
+      ["unpaid", 6000, null],
+      ["free", 0, "2020-01-01"],
+      ["later", 6000, addDays(today, 10)],
+      ["paid", 6000, today],
+    ];
+    const made = new Map<string, number>();
+    for (const [key, cents, paidOn] of shapes) {
+      made.set(
+        key,
+        await newId(
+          `INSERT INTO memberships (user_id, plan_id, starts_on, amount_cents, paid_on)
+           VALUES ($1, $2, '2031-01-01', $3, $4) RETURNING id`,
+          [u, unlimited, cents, paidOn],
+        ),
+      );
+    }
+    for (const [key, where] of Object.entries(PAYMENT_WHERE)) {
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT m.id FROM memberships m WHERE m.user_id = $1 AND ${where}`,
+        [u],
+      );
+      check(
+        rows.length === 1 && Number(rows[0].id) === made.get(key),
+        `the payment filter ${key} picks only that membership`,
+      );
+    }
   }
 });
