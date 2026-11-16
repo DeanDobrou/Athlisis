@@ -13,19 +13,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { MEMBERSHIP_STATES } from "@/lib/enums";
+import { CURRENT_FILTER, MEMBERSHIP_STATES } from "@/lib/enums";
 import type { Plan } from "@/lib/plans";
 
 type Filters = { q: string; state: string; plan: string };
 
 const ANY = "all";
 
-const STATE_ITEMS = { [ANY]: "Κατάσταση", ...MEMBERSHIP_STATES };
+/** Every state filter, in alphabetical order. */
+const STATE_OPTIONS = Object.entries({
+  [CURRENT_FILTER]: "Ενεργές & Προγραμματισμένες",
+  ...MEMBERSHIP_STATES,
+}).sort(([, a], [, b]) => a.localeCompare(b, "el"));
+
+const STATE_ITEMS = {
+  [ANY]: "Κατάσταση",
+  ...Object.fromEntries(STATE_OPTIONS),
+};
 
 function toQuery(f: Filters): string {
   const params = new URLSearchParams();
   if (f.q) params.set("q", f.q);
-  if (f.state) params.set("state", f.state);
+  if (f.state && f.state !== CURRENT_FILTER) params.set("state", f.state);
   if (f.plan) params.set("plan", f.plan);
   return params.toString();
 }
@@ -85,13 +94,15 @@ export function MembershipsToolbar({
   }
 
   function reset() {
-    const none = { q: "", state: "", plan: "" };
+    const none = { q: "", state: CURRENT_FILTER, plan: "" };
     clearTimeout(debounce.current);
     setFilters(none);
     navigate(none);
   }
 
-  const hasFilters = Boolean(filters.q || filters.state || filters.plan);
+  const hasFilters = Boolean(
+    filters.q || filters.plan || filters.state !== CURRENT_FILTER,
+  );
 
   return (
     <div className="space-y-4">
@@ -139,17 +150,15 @@ export function MembershipsToolbar({
         </Select>
         <Select
           items={STATE_ITEMS}
-          value={filters.state || ANY}
-          onValueChange={(value) =>
-            setChoice("state", value === ANY ? "" : String(value))
-          }
+          value={filters.state}
+          onValueChange={(value) => setChoice("state", String(value))}
         >
-          <SelectTrigger className="w-40" aria-label="Φίλτρο κατάστασης">
+          <SelectTrigger className="w-64" aria-label="Φίλτρο κατάστασης">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ANY}>Όλες οι καταστάσεις</SelectItem>
-            {Object.entries(MEMBERSHIP_STATES).map(([value, label]) => (
+            {STATE_OPTIONS.map(([value, label]) => (
               <SelectItem key={value} value={value}>
                 {label}
               </SelectItem>

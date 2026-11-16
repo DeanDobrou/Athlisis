@@ -16,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PAGE_SIZE } from "@/lib/db";
-import { PAYMENT_METHODS } from "@/lib/enums";
+import { CURRENT_FILTER, PAYMENT_METHODS } from "@/lib/enums";
 import { formatDate } from "@/lib/gym-time";
 import {
   listMemberships,
@@ -29,7 +29,7 @@ import { requireAdmin } from "@/lib/session";
 function pageHref(filter: MembershipFilter, page: number): string {
   const params = new URLSearchParams();
   if (filter.q) params.set("q", filter.q);
-  if (filter.state) params.set("state", filter.state);
+  if (filter.state && filter.state !== CURRENT_FILTER) params.set("state", filter.state);
   if (filter.plan) params.set("plan", filter.plan);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
@@ -43,19 +43,21 @@ export default async function MembershipsPage({
 }) {
   await requireAdmin();
 
-  const filter = await searchParams;
+  // No state in the URL opens on Active and Scheduled; "all" lifts the state filter.
+  const params = await searchParams;
+  const filter = { ...params, state: params.state || CURRENT_FILTER };
   const [{ rows, total, page, pageCount }, plans] = await Promise.all([
     listMemberships(filter),
     listPlans(),
   ]);
 
-  const filtered = Boolean(filter.q || filter.state || filter.plan);
+  const filtered = Boolean(filter.q || filter.plan || filter.state !== "all");
 
   return (
     <div className="space-y-6">
       <MembershipsToolbar
         q={filter.q ?? ""}
-        state={filter.state ?? ""}
+        state={filter.state}
         plan={filter.plan ?? ""}
         plans={plans}
       />

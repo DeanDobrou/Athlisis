@@ -13,6 +13,7 @@ import {
   type Queryable,
 } from "@/lib/db";
 import {
+  CURRENT_FILTER,
   isMembershipState,
   isMembershipStatus,
   isPaymentMethod,
@@ -394,7 +395,9 @@ function filteredFrom(filter: MembershipFilter): {
     values.push(`%${likeLiteral(filter.q)}%`);
     where.push(memberSearch(`$${values.length}`));
   }
-  if (filter.state && isMembershipState(filter.state)) {
+  if (filter.state === CURRENT_FILTER) {
+    where.push(`${membershipState()} IN ('active', 'scheduled')`);
+  } else if (filter.state && isMembershipState(filter.state)) {
     values.push(filter.state);
     where.push(`${membershipState()} = $${values.length}`);
   }

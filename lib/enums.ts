@@ -62,6 +62,9 @@ export const MEMBERSHIP_STATES: Record<MembershipState, string> = {
   inactive: "Ανενεργή",
 };
 
+/** The memberships grid's filter for Active and Scheduled together, and the one it opens on. */
+export const CURRENT_FILTER = "current";
+
 export function isMembershipState(value: string): value is MembershipState {
   return Object.hasOwn(MEMBERSHIP_STATES, value);
 }
