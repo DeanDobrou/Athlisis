@@ -159,6 +159,14 @@ await run(async () => {
       !gated.ok && gated.error.includes("χρωστάει"),
       "a member who owes cannot book again",
     );
+
+    await client.query("UPDATE memberships SET paid_on = '2031-03-31' WHERE id = $1", [
+      r.membershipId,
+    ]);
+    check(
+      (await book(u, await session(FRI))).ok,
+      "but can once that membership has a later pay date",
+    );
   }
   {
     const u = await user("free");

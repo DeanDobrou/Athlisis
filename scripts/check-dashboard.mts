@@ -32,7 +32,7 @@ await run(async () => {
        VALUES ('dash plan', $1, $2, $3) RETURNING id`,
       [price, interval, visits],
     );
-  /** startsIn / endsIn are days from today, so every row sits where the query looks. */
+  /** startsIn / endsIn / paidIn are days from today, so every row sits where the query looks. */
   const membership = (
     u: number,
     p: number,
@@ -41,10 +41,11 @@ await run(async () => {
       startsIn?: number;
       endsIn?: number | null;
       paid?: boolean;
+      paidIn?: number;
       amount?: number;
     } = {},
   ) => {
-    const { startsIn = -1, endsIn = null, paid = true, amount = 5000 } = opts;
+    const { startsIn = -1, endsIn = null, paid = true, paidIn = 0, amount = 5000 } = opts;
     return newId(
       `INSERT INTO memberships
          (user_id, plan_id, starts_on, ends_on, visits_remaining,
@@ -53,9 +54,9 @@ await run(async () => {
                current_date + $3::int,
                CASE WHEN $4::int IS NULL THEN NULL ELSE current_date + $4::int END,
                $5, $6,
-               CASE WHEN $7 THEN current_date ELSE NULL END)
+               CASE WHEN $7 THEN current_date + $8::int ELSE NULL END)
        RETURNING id`,
-      [u, p, startsIn, endsIn, visits, amount, paid],
+      [u, p, startsIn, endsIn, visits, amount, paid, paidIn],
     );
   };
   const sessionToday = (hour: string, capacity = 8) =>
@@ -104,6 +105,13 @@ await run(async () => {
       endsIn: 3,
     });
 
+    const paysAtEnd = await user("pays-at-end");
+    await membership(paysAtEnd, await plan(null, 6000, "monthly"), null, {
+      startsIn: -27,
+      endsIn: 3,
+      paidIn: 3,
+    });
+
     const plenty = await user("plenty");
     await membership(plenty, await plan(10, 6000), 9);
 
@@ -138,6 +146,10 @@ await run(async () => {
       "listRenewals finds a pack down to its last visits",
     );
     check(named(after, endingSoon, "ending-soon"), "and a month about to end");
+    check(
+      named(after, paysAtEnd, "pays-at-end"),
+      "and one about to end that is paid at its end",
+    );
     check(!named(after, plenty, "plenty"), "but not a pack with visits to spare");
     check(
       !named(after, renewed, "renewed"),
@@ -149,7 +161,7 @@ await run(async () => {
         named(after, usedLately, "used-lately"),
       "nor one that ran out over 30 days ago, by its end date or a pack's last class",
     );
-    check(after.length === before.length + 3, "so exactly three were added");
+    check(after.length === before.length + 4, "so exactly four were added");
   }
 
   // ----- Σήμερα --------------------------------------------------------
@@ -338,6 +350,13 @@ await run(async () => {
     check(
       stillAfter.cents === after.cents,
       "and leaves out money collected before this month",
+    );
+
+    const later = await user("pays-later");
+    await membership(later, await plan(10, 7700), 10, { amount: 7700, paidIn: 1 });
+    check(
+      (await monthTake(client)).cents === after.cents,
+      "and money due on a later day, until that day comes",
     );
   }
 });

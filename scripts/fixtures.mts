@@ -38,7 +38,7 @@ export const session = (day: string, capacity = 10, status = "scheduled") =>
     [day, capacity, status],
   );
 
-/** A paid membership. */
+/** A paid membership, paid long ago so a later pay date never makes it scheduled. */
 export const membership = (
   u: number,
   p: number,
@@ -49,7 +49,7 @@ export const membership = (
   newId(
     `INSERT INTO memberships
        (user_id, plan_id, starts_on, ends_on, visits_remaining, amount_cents, paid_on)
-     VALUES ($1, $2, $3, $4, $5, 5000, '2031-01-01') RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, 5000, '2020-01-01') RETURNING id`,
     [u, p, startsOn, endsOn, visits],
   );
 

@@ -2,7 +2,6 @@ import "server-only";
 
 import { type ClassRoster, listTodayRosters } from "@/lib/class-sessions";
 import { db, type Queryable } from "@/lib/db";
-import type { MembershipState } from "@/lib/enums";
 import {
   coversWithVisit,
   HOLDS_A_PLACE,
@@ -67,7 +66,6 @@ export type RenewalRow = {
   plan_name: string;
   ends_on: string | null;
   visits_remaining: number | null;
-  state: MembershipState;
 };
 
 /**
@@ -76,7 +74,8 @@ export type RenewalRow = {
  * until the member books and silently lands on the unpaid path.
  *
  * Only the member's newest membership counts - a renewal is a second row with
- * a later start, and once it exists the old one is history, not a warning. An
+ * a later start, and once it exists the old one is history, not a warning. A
+ * period paid at its end (scheduled) is still warned about. An
  * unpaid row is left out because it is already in the owed list, and an
  * inactive member is not chased at all. One that ran out more than
  * LAPSED_DAYS ago, by its end date or for a pack by its last class, is left
@@ -99,11 +98,11 @@ export async function listRenewals(
             u.first_name || ' ' || u.last_name AS member_name,
             p.name AS plan_name,
             to_char(l.ends_on, 'YYYY-MM-DD') AS ends_on,
-            l.visits_remaining, l.state
+            l.visits_remaining
      FROM latest l
      JOIN users u ON u.id = l.user_id
      JOIN plans p ON p.id = l.plan_id
-     WHERE l.state IN ('active', 'completed')
+     WHERE l.state IN ('active', 'completed', 'scheduled')
        AND ((l.ends_on IS NOT NULL AND l.ends_on <= current_date + $1::int)
          OR (l.visits_remaining IS NOT NULL AND l.visits_remaining <= $2::int))
        AND (l.ends_on IS NULL OR l.ends_on >= current_date - $3::int)
@@ -216,7 +215,7 @@ export async function listQuiet(
 
 export type MonthTake = { cents: number; payments: number };
 
-/** Cash collected this month, by paid_on - the date the money arrived. */
+/** Cash collected this month, by paid_on - the date the money arrives, so a later one counts from that day. */
 export async function monthTake(
   runner: Queryable = db(),
 ): Promise<MonthTake> {
@@ -224,7 +223,8 @@ export async function monthTake(
     `SELECT coalesce(sum(amount_cents), 0)::int AS cents,
             count(*)::int AS payments
      FROM memberships
-     WHERE paid_on >= date_trunc('month', current_date)::date`,
+     WHERE paid_on >= date_trunc('month', current_date)::date
+       AND paid_on <= current_date`,
   );
   return rows[0];
 }

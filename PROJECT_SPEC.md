@@ -330,8 +330,10 @@ it.
 
 **The grid shows a derived state, not the stored status.** One column,
 computed on every read by `membershipState()`, from the same three columns plus
-`paid_on`: `Active`, `Unpaid` (money not collected), `Completed` (period
-passed, or a pack with no visits left), `Scheduled` (not begun), `Inactive` (set by staff). It is not a
+`paid_on`: `Active`, `Unpaid` (money not collected), `Scheduled` (paid on a
+later day, see "Paying at the end of the period" below), `Upcoming` (paid, not
+begun; the badge reads "Ξεκινά 27/10"), `Completed` (period
+passed, or a pack with no visits left), `Inactive` (set by staff). It is not a
 coverage check - see "The badge is not a coverage check" below. Nothing writes
 it, so there is no nightly job to run and nothing to go stale - a membership
 reads as Completed the morning after its period ends, on its own.
@@ -394,7 +396,9 @@ fields that changed. The rest are read under the member lock and saved
 unchanged through `updateMembership()`, so a sheet left open cannot undo a
 payment taken on the web in the meantime. `paid: true` collects today and is
 refused if the membership is already paid, so the money cannot be taken twice
-or moved into a different month; `paid: false` undoes a collection.
+or moved into a different month; over a later pay date it collects early
+instead. `paid: false` undoes a collection or clears a pay date. `paid_on`
+sets a pay date, such as the period's end, and cannot be sent with `paid`.
 
 ### How booking is enforced
 
@@ -497,13 +501,36 @@ date covered" and "do you already owe me" - rather than one confused one.
 
 **The badge is not a coverage check.** The relationship runs one way only:
 `active` is `coversDate()` being true *and* the money collected, so coverage
-implies `active` or `unpaid`, never the reverse. `membershipState()` tests
-`paid_on` *before* the dates, so a row that is unpaid and scheduled, or unpaid
+implies `active`, `unpaid` or `scheduled`, never the reverse. `membershipState()` tests
+`paid_on` *before* the dates, so a row that is unpaid and not begun, or unpaid
 and long finished, still reads `Unpaid` - deliberately, because a debt has to
-stay visible in the ledger until someone collects it. Anything deciding
+stay visible in the ledger until someone collects it. A later pay date reads
+`Scheduled` the same way, even after the period ends. Anything deciding
 whether a member may train calls `coversDate()` or `hasCoverageToday()`; a
 screen that counts `Active` badges instead will tell a member training on a
 promise that they have no coverage.
+
+**Paying at the end of the period.** The gym lets some members pay for a month
+at its end instead of its start. Staff record that as a `paid_on` in the future:
+Nikos's month runs 15 Oct to 15 Nov and he pays on 15 Nov, so `paid_on` is
+15 Nov. Until then he reads `Scheduled` and may book all month, because the
+debt gate asks only whether `paid_on` is empty; on 15 Nov he reads `Active`,
+from 16 Nov `Completed`. If he comes in on 10 Nov and pays, `paid: true`
+replaces the date with today and stamps whoever collected. The app assumes the
+money came on the day: if it did not, staff clear the date (the phone's "Δεν
+πλήρωσε"), which puts him back to `Unpaid`. Nothing flags it on its own.
+
+**A later pay date does not stop the next promise.** Say Nikos's pay date is
+30 Nov instead, after his month ends on 15 Nov. On 20 Nov he books from his
+phone: nothing covers that day and the debt gate sees a pay date, so the app
+opens a second month, 20 Nov to 20 Dec, which reads `Unpaid`. That is intended.
+The new month is in the owed list like any other promise, and it is the one
+that stops him opening a third.
+
+**The month's takings count money on the day it arrives.** `monthTake()` sums
+`paid_on` from the 1st of this month to today. Nikos's 15 Nov payment is
+November money, and it joins November's total on 15 Nov, not when the date was
+entered.
 
 **Which plan gets created:** the one they last held. A monthly member gets an
 unpaid month, a pack member an unpaid pack, and neither needs a choice in the

@@ -135,6 +135,27 @@ await run(async () => {
       (await stateOf(owed.membershipId)) === "unpaid",
       "an unpaid pack with no visits left still reads unpaid",
     );
+
+    const today = todayInGym();
+    const paidOn = async (m: number, day: string) => {
+      await client.query("UPDATE memberships SET paid_on = $2 WHERE id = $1", [m, day]);
+      return stateOf(m);
+    };
+    const running = await membership(u, unlimited, null, addDays(today, -10), addDays(today, 20));
+    check(
+      (await paidOn(running, addDays(today, 20))) === "scheduled" &&
+        (await paidOn(running, today)) === "active",
+      "a running month paid on a later day reads scheduled, and active from that day",
+    );
+    const over = await membership(u, unlimited, null, addDays(today, -40), addDays(today, -10));
+    check(
+      (await paidOn(over, addDays(today, 5))) === "scheduled",
+      "a month that ended before its pay date still reads scheduled",
+    );
+    check(
+      (await stateOf(await membership(u, unlimited, null, addDays(today, 7)))) === "upcoming",
+      "a paid one that has not begun reads upcoming",
+    );
   }
 
   // ----- the visits kept when a membership is edited -------------------
@@ -306,6 +327,36 @@ await run(async () => {
       "paid false undoes the collection",
     );
 
+    const later = addDays(today, 10);
+    await patch({ paid_on: later });
+    const due = await detail();
+    check(
+      due?.state === "scheduled" &&
+        due.paid_on === later &&
+        due.recorded_by === String(staff),
+      "paid_on sets a later pay date, which reads scheduled",
+    );
+    const other = await user("sheet-other");
+    const early = await patchMembership(client, p.membershipId, { paid: true }, other);
+    const got = await detail();
+    check(
+      !("error" in early) &&
+        got?.paid_on === today &&
+        got.recorded_by === String(other),
+      "paid true over a later pay date collects today, by whoever collected",
+    );
+    const both = await patch({ paid: false, paid_on: later });
+    const notText = await patch({ paid_on: 5 });
+    check(
+      "error" in both &&
+        both.field === "paid_on" &&
+        "error" in notText &&
+        notText.field === "paid_on" &&
+        (await detail())?.paid_on === today,
+      "paid sent with paid_on, or a paid_on that is not text, is refused",
+    );
+    await patch({ paid: false });
+
     const badPaid = await patch({ paid: "yes" });
     const badAmount = await patch({ amount: true });
     const asNumber = await patch({ amount: 55 });
@@ -330,7 +381,7 @@ await run(async () => {
       !("error" in granted) &&
         pass?.amount_cents === 0 &&
         pass.paid_on === today &&
-        pass.state === "scheduled" &&
+        pass.state === "upcoming" &&
         pass.visits_remaining === null &&
         pass.recorded_by === String(staff),
       "switching an unpaid one to a free plan needs no pay date and saves it as paid today",
@@ -416,6 +467,10 @@ await run(async () => {
        VALUES ($1, $2, '2020-01-01', '2020-02-01', 0, 6000) RETURNING id`,
       [u, month12],
     );
+    const dueLater = await membership(u, month12, 3, "2020-01-01", "2020-02-01");
+    await client.query("UPDATE memberships SET paid_on = current_date + 5 WHERE id = $1", [
+      dueLater,
+    ]);
     await membership(await user("own-memberships-other"), pack5, 5, "2020-01-01");
 
     const mine = await memberMemberships(u, client);
@@ -434,7 +489,11 @@ await run(async () => {
       "an unpaid one stays, with what is owed, even after it ended",
     );
     check(
-      mine.length === 4 && has(upcoming)?.owed_cents === null,
+      has(dueLater)?.state === "scheduled",
+      "one paid on a later day stays until then, even after it ended",
+    );
+    check(
+      mine.length === 5 && has(upcoming)?.owed_cents === null,
       "a paid one owes nothing, and another member's never shows",
     );
 
@@ -485,6 +544,17 @@ await run(async () => {
     await membership(lapsed, month, null, addDays(today, -70), addDays(today, -40));
     const usedUp = await user("w9-used-up");
     await membership(usedUp, pack, 0, addDays(today, -20));
+    const paysLater = await membership(
+      await user("w9-pays-later"),
+      month,
+      null,
+      addDays(today, -5),
+      addDays(today, 25),
+    );
+    await client.query("UPDATE memberships SET paid_on = $2 WHERE id = $1", [
+      paysLater,
+      addDays(today, 25),
+    ]);
 
     const list = async (filter: string, q = "w9-", p = "") =>
       adminMemberships(filter, p, q, client);
@@ -496,14 +566,18 @@ await run(async () => {
       "the unpaid filter holds what is owed, and the total adds it up",
     );
     check(
-      (await ids("ending")) === String(endingSoon) &&
-        (await ids("active")) === String(endingSoon),
+      (await ids("ending")) === String(endingSoon),
       "ending holds a month about to end, not one that ran out long ago",
     );
     check(
+      (await ids("active")) === `${paysLater},${endingSoon}`,
+      "active holds the running months, one paid at its end included",
+    );
+    check(
       JSON.stringify(all.counts) ===
-        JSON.stringify({ unpaid: 1, ending: 1, active: 1, all: 4 }),
-      "each filter counts its own, and all counts everything",
+        JSON.stringify({ unpaid: 1, ending: 1, active: 2, all: 5 }) &&
+        all.owed_cents === 6000,
+      "each filter counts its own, all counts everything, and a later pay date is not owed",
     );
     check(
       (await list("all", "w9-owing")).memberships.length === 1 &&
@@ -539,6 +613,16 @@ await run(async () => {
     check(
       saved?.paid_on === today && Number(saved?.recorded_by) === owing,
       "one sent paid is collected today, by whoever sent it",
+    );
+    const due = await postMembership(
+      client,
+      { ...form, user_id: String(await user("post-later")), paid_on: addDays(today, 30) },
+      owing,
+    );
+    const dueRow = "id" in due ? await getMembershipDetail(Number(due.id), client) : null;
+    check(
+      dueRow?.paid_on === addDays(today, 30) && dueRow.state === "scheduled",
+      "one sent with a later paid_on is scheduled for that day",
     );
     const clash = await postMembership(
       client,

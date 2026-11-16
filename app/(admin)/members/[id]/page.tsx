@@ -137,7 +137,7 @@ export default async function MemberPage({
                     <TableCell>{ms.ends_on ? formatDate(ms.ends_on) : "Χωρίς λήξη"}</TableCell>
                     <TableCell>{ms.visits_remaining ?? "Απεριόριστες"}</TableCell>
                     <TableCell>
-                      <MembershipStateBadge state={ms.state} />
+                      <MembershipStateBadge state={ms.state} startsOn={ms.starts_on} />
                     </TableCell>
                   </TableRow>
                 ))}

@@ -152,7 +152,7 @@ export function MembershipForm({
           <div className="grid content-start gap-2">
             <DateField
               name="paid_on"
-              label="Πληρώθηκε"
+              label="Πληρωμή"
               placeholder="Απλήρωτη"
               clearLabel="Απλήρωτη"
               defaultValue={paidOn}
@@ -161,6 +161,12 @@ export function MembershipForm({
             {paidOn === "" && (
               <p className="text-muted-foreground text-xs">
                 Χωρίς ημερομηνία πληρωμής εμφανίζεται ως Ανεξόφλητη.
+              </p>
+            )}
+            {paidOn > todayInGym() && (
+              <p className="text-muted-foreground text-xs">
+                Θα φαίνεται Προγραμματισμένη μέχρι τότε και μπορεί να κλείνει
+                θέσεις.
               </p>
             )}
           </div>

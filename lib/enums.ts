@@ -46,12 +46,15 @@ export function isMembershipStatus(value: string): value is MembershipStatus {
  * Staff still only ever choose Active or Inactive. Unpaid is not a status a
  * human sets: it is paid_on being empty, which is how a membership the mobile
  * app created on a promise to pay reads until someone collects the money.
+ * Scheduled is paid_on set to a later day, for a member who pays at the end
+ * of the period. Upcoming is paid and not begun; its badge shows the start.
  */
 export type MembershipState =
   | "active"
   | "unpaid"
   | "completed"
   | "scheduled"
+  | "upcoming"
   | "inactive";
 
 export const MEMBERSHIP_STATES: Record<MembershipState, string> = {
@@ -59,6 +62,7 @@ export const MEMBERSHIP_STATES: Record<MembershipState, string> = {
   unpaid: "Ανεξόφλητη",
   completed: "Ολοκληρωμένη",
   scheduled: "Προγραμματισμένη",
+  upcoming: "Ξεκινά αργότερα",
   inactive: "Ανενεργή",
 };
 

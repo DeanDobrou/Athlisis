@@ -235,8 +235,8 @@ export type MemberMembership = {
 
 /**
  * A member's own memberships as their phone shows them: a period not yet
- * over, a pack with visits left, and anything still owed. Ended periods,
- * used-up packs and inactive rows are left out.
+ * over, a pack with visits left, and anything still owed or due on a later
+ * pay date. Ended periods, used-up packs and inactive rows are left out.
  */
 export async function memberMemberships(
   userId: number,
@@ -252,7 +252,7 @@ export async function memberMemberships(
      FROM memberships m
      JOIN plans p ON p.id = m.plan_id
      WHERE m.user_id = $1 AND m.status = 'active'
-       AND (m.paid_on IS NULL OR NOT ${finished()})
+       AND (m.paid_on IS NULL OR m.paid_on > current_date OR NOT ${finished()})
      ORDER BY m.starts_on, m.id`,
     [userId],
   );
@@ -275,7 +275,8 @@ export const HISTORY_PAGE_SIZE = 20;
 /**
  * A member's own past memberships for their phone, newest first: the paid
  * ones memberMemberships() leaves out, so a period that has ended or a pack
- * used up. An unpaid one stays in memberMemberships() until it is collected.
+ * used up. An unpaid one stays in memberMemberships() until it is collected,
+ * and a scheduled one until its pay date.
  *
  * Pages by keyset: pass the `next` of one page as `before` to get the page
  * after it; `next` is null on the last page. Null for a `before` that is not
@@ -299,7 +300,7 @@ export async function memberHistory(
      FROM memberships m
      JOIN plans p ON p.id = m.plan_id
      WHERE m.user_id = $1 AND m.status = 'active'
-       AND m.paid_on IS NOT NULL AND ${finished()}
+       AND m.paid_on <= current_date AND ${finished()}
        AND ($2::date IS NULL OR (m.starts_on, m.id) < ($2::date, $3::bigint))
      ORDER BY m.starts_on DESC, m.id DESC
      LIMIT $4`,
@@ -344,7 +345,8 @@ export type MembershipCounts = {
 /**
  * The phone's Συνδρομές: memberships of `plan` matching `q` in `filter`
  * (unpaid, ending, active or all), how many each filter holds and the total
- * owed among them. Ending is listRenewals(), soonest first.
+ * owed among them. Ending is listRenewals(), soonest first. Active includes
+ * scheduled, since a member paying at the end is training now.
  *
  * shortcut: not paged; page it past a few hundred memberships.
  */
@@ -367,7 +369,7 @@ export async function adminMemberships(
   const lists = {
     unpaid: rows.filter((m) => m.state === "unpaid"),
     ending: (await listRenewals(runner)).flatMap((r) => byId.get(r.id) ?? []),
-    active: rows.filter((m) => m.state === "active"),
+    active: rows.filter((m) => m.state === "active" || m.state === "scheduled"),
     all: rows,
   };
   const key = Object.hasOwn(lists, filter) ? (filter as keyof typeof lists) : "all";
@@ -455,7 +457,7 @@ function parseFields(get: Fields): ParsedMembership | Required<FormError> {
     return { field: "method", error: "Διάλεξε τρόπο πληρωμής." };
   }
 
-  // Blank is the money not collected yet, which reads as Unpaid.
+  // Blank is the money not collected yet, which reads as Unpaid; a later day reads as Scheduled.
   const paidOn = value("paid_on");
   if (paidOn && !isRealDate(paidOn)) {
     return { field: "paid_on", error: "Δώσε υπαρκτή ημερομηνία πληρωμής ή καθάρισέ τη αν είναι ανεξόφλητη." };
@@ -482,29 +484,40 @@ function overlapRefusal(clash: Overlap): Required<FormError> {
 
 const UNKNOWN_MEMBER = { field: "user_id", error: "Άγνωστο μέλος." };
 
-/** The refusal for a `paid` that is neither true nor false, or null. */
-const paidProblem = (paid: unknown): Required<FormError> | null =>
-  paid === undefined || typeof paid === "boolean"
-    ? null
-    : { field: "paid", error: "Μη έγκυρο αίτημα." };
+/** The refusal for a `paid` that is not true or false, a `paid_on` that is not text, or both sent; else null. */
+function payProblem(body: Record<string, unknown>): Required<FormError> | null {
+  const { paid } = body;
+  if (paid !== undefined && typeof paid !== "boolean") {
+    return { field: "paid", error: "Μη έγκυρο αίτημα." };
+  }
+  if (!Object.hasOwn(body, "paid_on")) return null;
+  return typeof body.paid_on !== "string" || paid !== undefined
+    ? { field: "paid_on", error: "Μη έγκυρο αίτημα." }
+    : null;
+}
 
 /**
  * Records a membership from the phone: the web form's fields as text, with
- * `paid` true for collected today in place of a pay date. `client` must
- * already be inside a transaction.
+ * `paid` true for collected today, or `paid_on` for a pay date such as the
+ * period's end. `client` must already be inside a transaction.
  */
 export async function postMembership(
   client: PoolClient,
   body: Record<string, unknown>,
   adminId: number,
 ): Promise<FormError | { userId: number; id: string }> {
-  const { paid } = body;
-  const invalid = paidProblem(paid);
+  const invalid = payProblem(body);
   if (invalid) return invalid;
+  const { paid } = body;
   const sent = jsonFields(body);
   return createMembership(
     client,
-    (key) => (key === "paid_on" ? (paid ? todayInGym() : "") : sent(key)),
+    (key) =>
+      key === "paid_on" && paid !== undefined
+        ? paid
+          ? todayInGym()
+          : ""
+        : sent(key),
     adminId,
   );
 }
@@ -664,6 +677,8 @@ export async function updateMembership(
          visits_remaining = $5,
          amount_cents = $7, method = $8, paid_on = $9::date,
          recorded_by = CASE WHEN $9::date IS NULL THEN NULL
+                            WHEN m.paid_on > current_date AND $9::date <= current_date
+                              THEN $10::bigint
                             ELSE COALESCE(m.recorded_by, $10::bigint) END
        FROM plans p
        WHERE p.id = $4 AND m.id = $6`,
@@ -700,8 +715,9 @@ export async function updateMembership(
 
 /**
  * Saves what the phone sent and keeps the rest as stored: plan_id, status,
- * starts_on, amount and method as the web form takes them, and `paid` true to
- * collect today or false to undo that. A new plan sent without an amount takes
+ * starts_on, amount, method and paid_on as the web form takes them, and `paid`
+ * true to collect today (also over a later pay date) or false to clear the pay
+ * date. A new plan sent without an amount takes
  * its price, as choosing it does on the web. `client` must already be inside a
  * transaction.
  */
@@ -711,9 +727,9 @@ export async function patchMembership(
   patch: Record<string, unknown>,
   adminId: number,
 ): Promise<FormError | { userId: number; previousUserId: string }> {
-  const { paid } = patch;
-  const invalid = paidProblem(paid);
+  const invalid = payProblem(patch);
   if (invalid) return invalid;
+  const { paid } = patch;
 
   // Read under the member lock, so what was not sent is what is stored now.
   if ((await lockMemberOf(client, "memberships", id)) === null) {
@@ -737,7 +753,7 @@ export async function patchMembership(
   );
   if (rows.length === 0) return { error: "Άγνωστη συνδρομή." };
   const was = rows[0];
-  if (paid === true && was.paid_on) {
+  if (paid === true && was.paid_on && was.paid_on <= todayInGym()) {
     return { error: `Η συνδρομή εξοφλήθηκε ήδη στις ${formatDate(was.paid_on)}.` };
   }
 
@@ -760,10 +776,9 @@ export async function patchMembership(
     starts_on,
     method,
     amount: formatCents(price ?? was.amount_cents),
+    paid_on: was.paid_on,
   });
-  const fixed: Record<string, string> = {
-    user_id: was.user_id,
-    paid_on: paid === true ? todayInGym() : paid === false ? "" : (was.paid_on ?? ""),
-  };
+  const fixed: Record<string, string> = { user_id: was.user_id };
+  if (paid !== undefined) fixed.paid_on = paid ? todayInGym() : "";
   return updateMembership(client, id, (key) => fixed[key] ?? sent(key), adminId);
 }

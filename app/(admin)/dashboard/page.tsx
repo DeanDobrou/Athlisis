@@ -97,7 +97,7 @@ export default async function DashboardPage() {
                       row.visits_remaining !== null
                         ? `${row.visits_remaining} επισκέψεις`
                         : row.ends_on
-                          ? `${row.state === "completed" ? "έληξε" : "λήγει"} ${formatDate(row.ends_on)}`
+                          ? `${row.ends_on < today ? "έληξε" : "λήγει"} ${formatDate(row.ends_on)}`
                           : ""
                     }
                   />

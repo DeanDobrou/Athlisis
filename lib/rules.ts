@@ -66,16 +66,16 @@ export function owes(alias = "m"): string {
 /**
  * The display state, derived from the same columns as coversDate() plus
  * paid_on. The order matters: a status an admin set to inactive wins over
- * everything, money owed wins over the dates because it is the thing staff
- * must act on, and a membership that has not begun reads as scheduled rather
- * than completed.
+ * everything, then money: owed, or due on a later paid_on (a member allowed to
+ * pay at the end of the period), before the dates. A paid membership that has
+ * not begun reads as upcoming rather than completed.
  *
  * The relationship to coversDate() runs one way only. 'active' is coversDate()
- * being true *and* the money collected, so coverage implies 'active' or
- * 'unpaid' - never the reverse. An unpaid row is not tested against the dates
- * at all, so one that is scheduled, or whose period ended months ago, still
- * reads Unpaid. That is deliberate: a debt has to stay visible in the ledger
- * until someone collects it.
+ * being true *and* the money collected, so coverage implies 'active',
+ * 'unpaid' or 'scheduled' - never the reverse. Unpaid and scheduled rows are
+ * not tested against the dates, so one whose period ended still reads Unpaid
+ * or Scheduled. That is deliberate: money not yet in has to stay visible in
+ * the ledger until it arrives.
  *
  * So the badge is not a coverage check. Anything deciding whether a member may
  * train calls coversWithVisit() (or hasCoverageToday()), never this.
@@ -84,7 +84,8 @@ export function membershipState(alias = "m"): string {
   return `CASE
     WHEN ${alias}.status <> 'active' THEN 'inactive'
     WHEN ${alias}.paid_on IS NULL THEN 'unpaid'
-    WHEN ${alias}.starts_on > current_date THEN 'scheduled'
+    WHEN ${alias}.paid_on > current_date THEN 'scheduled'
+    WHEN ${alias}.starts_on > current_date THEN 'upcoming'
     WHEN ${finished(alias)} THEN 'completed'
     ELSE 'active'
   END`;

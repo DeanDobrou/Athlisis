@@ -79,7 +79,7 @@ export default async function MembershipsPage({
                 <TableHead>Λήξη</TableHead>
                 <TableHead>Υπόλοιπο επισκέψεων</TableHead>
                 <TableHead>Τιμή</TableHead>
-                <TableHead>Πληρώθηκε</TableHead>
+                <TableHead>Πληρωμή</TableHead>
                 <TableHead>Κατάσταση</TableHead>
                 <TableHead className="w-[60px] text-right">Ενέργειες</TableHead>
               </TableRow>
@@ -115,7 +115,7 @@ export default async function MembershipsPage({
                     )}
                   </TableCell>
                   <TableCell>
-                    <MembershipStateBadge state={ms.state} />
+                    <MembershipStateBadge state={ms.state} startsOn={ms.starts_on} />
                   </TableCell>
                   <TableCell className="w-[60px]">
                     <div className="flex items-start justify-end gap-1">
