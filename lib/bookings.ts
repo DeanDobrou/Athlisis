@@ -422,6 +422,8 @@ export async function cancelOwnBooking(
 export type Candidate = {
   user_id: string;
   member_name: string;
+  first_name: string;
+  last_name: string;
   status:
     | "ok"
     | "booked"
@@ -461,6 +463,8 @@ export async function bookingCandidates(
   const { rows } = await runner.query<{
     user_id: string;
     member_name: string;
+    first_name: string;
+    last_name: string;
     booked_here: boolean;
     same_day: boolean;
     covered: boolean;
@@ -468,6 +472,7 @@ export async function bookingCandidates(
     last_plan: Candidate["opens"] | null;
   }>(
     `SELECT u.id AS user_id, u.first_name || ' ' || u.last_name AS member_name,
+            u.first_name, u.last_name,
             EXISTS (SELECT 1 FROM bookings b
                     WHERE b.user_id = u.id AND b.class_session_id = $1
                       AND b.status <> 'cancelled') AS booked_here,
@@ -494,7 +499,7 @@ export async function bookingCandidates(
 
   const decide = async (
     r: (typeof rows)[number],
-  ): Promise<Omit<Candidate, "user_id" | "member_name">> => {
+  ): Promise<Omit<Candidate, "user_id" | "member_name" | "first_name" | "last_name">> => {
     if (r.booked_here) return { status: "booked" };
     if (!r.covered && r.owed) return { status: "owes", owed: r.owed };
     if (r.same_day) return { status: "same_day" };
@@ -517,6 +522,8 @@ export async function bookingCandidates(
     candidates.push({
       user_id: r.user_id,
       member_name: r.member_name,
+      first_name: r.first_name,
+      last_name: r.last_name,
       ...(await decide(r)),
     });
   }
