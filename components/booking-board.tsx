@@ -112,9 +112,7 @@ export function BookingBoard({
   function refusal(booking: WeekBooking, target: ClassSession): string | null {
     if (target.id === booking.session_id) return null;
     if (target.status === "cancelled") return "Το μάθημα έχει ακυρωθεί.";
-    if (inClass(target.id).length >= target.capacity) {
-      return "Το μάθημα είναι γεμάτο.";
-    }
+    // A full class is no bar to a move: staff may squeeze someone in, 9/8.
     const sameDay = shown.some(
       (b) =>
         b.id !== booking.id &&

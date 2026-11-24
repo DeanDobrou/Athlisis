@@ -1,5 +1,5 @@
 import { fail, jsonBody, refused, requireAdminApi } from "@/lib/api";
-import { cancelBooking, moveBooking } from "@/lib/bookings";
+import { cancelStaffBooking, moveBooking } from "@/lib/bookings";
 import { withTransaction } from "@/lib/db";
 import { jsonFields, parseId } from "@/lib/utils";
 
@@ -18,7 +18,7 @@ export async function DELETE(request: Request, { params }: Context) {
   const id = parseId((await params).id);
   if (id === null) return unknown();
 
-  const result = await withTransaction((client) => cancelBooking(client, id));
+  const result = await withTransaction((client) => cancelStaffBooking(client, id));
   if (!result.ok) return refused({ error: result.error });
 
   return Response.json({

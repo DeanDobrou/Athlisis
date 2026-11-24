@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import {
   bookMember,
-  cancelBooking,
+  cancelStaffBooking,
   moveBooking,
   saveSessionCheckIns,
 } from "@/lib/bookings";
@@ -52,7 +52,7 @@ export async function cancelBookingAction(
   const id = parseId(bookingId);
   if (id === null) return { error: "Άγνωστη κράτηση." };
 
-  const result = await withTransaction((client) => cancelBooking(client, id));
+  const result = await withTransaction((client) => cancelStaffBooking(client, id));
   if (!result.ok) return { error: result.error };
 
   revalidatePath("/bookings");

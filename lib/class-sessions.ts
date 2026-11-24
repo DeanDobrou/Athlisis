@@ -119,8 +119,9 @@ export async function memberSchedule(
  */
 export async function listSessionsForWeek(
   weekStart: string,
+  runner: Queryable = db(),
 ): Promise<ClassSession[]> {
-  const { rows } = await db().query<ClassSession>(
+  const { rows } = await runner.query<ClassSession>(
     `SELECT ${COLUMNS}
      ${FROM}
      WHERE s.starts_at >= $1::date
@@ -215,6 +216,8 @@ export type WeekBooking = {
   session_id: string;
   user_id: string;
   member_name: string;
+  first_name: string;
+  last_name: string;
   status: BookingStatus;
   membership_id: string;
   plan_name: string;
@@ -228,7 +231,7 @@ export type WeekBooking = {
  * uses.
  */
 const BOOKING_COLUMNS = `b.id, b.class_session_id AS session_id, b.user_id,
-  u.first_name || ' ' || u.last_name AS member_name,
+  u.first_name || ' ' || u.last_name AS member_name, u.first_name, u.last_name,
   b.status, b.membership_id, p.name AS plan_name,
   (${membershipState("m")}) = 'unpaid' AS unpaid`;
 

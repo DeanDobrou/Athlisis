@@ -29,11 +29,13 @@ const {
   cancelBooking,
   cancelOwnBooking,
   cancelSession,
+  cancelStaffBooking,
   checkInBooking,
   checkInByMember,
   MEMBER_CANCEL_CUTOFF_MINUTES,
   MEMBER_CHECK_IN_OPENS_MINUTES,
   moveBooking,
+  moveTargets,
   saveSessionCheckIns,
   undoCheckIn,
 } = await import("@/lib/bookings");
@@ -253,9 +255,21 @@ await run(async () => {
     await booked(occupant, full);
     const intoFull = await moveBooking(client, moved, full);
     check(
-      !intoFull.ok && intoFull.error.includes("γεμάτο"),
-      "moving onto a full class is refused",
+      intoFull.ok &&
+        (await count(
+          `FROM bookings WHERE class_session_id = $1 AND status <> 'cancelled'`,
+          [full],
+        )) === 2,
+      "staff can move someone onto a full class, over its capacity",
     );
+    const newcomer = await user("move-newcomer");
+    await unlimitedMarch(newcomer);
+    const overFull = await book(newcomer, full);
+    check(
+      !overFull.ok && overFull.error.includes("γεμάτο"),
+      "a new booking onto a full class is still refused",
+    );
+    await moveBooking(client, moved, laterThu);
 
     await booked(mover, await session(FRI));
     const clash = await moveBooking(client, moved, await session(FRI));
@@ -313,6 +327,84 @@ await run(async () => {
       !(await moveBooking(client, inMarch, await session(TUE))).ok,
       "a checked-in booking cannot be moved",
     );
+
+    // With check-in off a booking on a finished class still reads as booked.
+    const late = await user("move-late");
+    await unlimitedMarch(late);
+    const running = await session(MON);
+    const { bookingId: onRunning } = await booked(late, running);
+    await client.query(
+      `UPDATE class_sessions SET starts_at = now() - interval '30 minutes',
+         ends_at = now() + interval '30 minutes' WHERE id = $1`,
+      [running],
+    );
+    check(
+      (await moveBooking(client, onRunning, await session(WED))).ok,
+      "a booking on a class under way can still be moved to a later one",
+    );
+
+    const came = await user("move-came");
+    await unlimitedMarch(came);
+    const finished = await session(MON);
+    const { bookingId: attended } = await booked(came, finished);
+    await client.query(
+      `UPDATE class_sessions SET starts_at = now() - interval '2 hours',
+         ends_at = now() - interval '1 hour' WHERE id = $1`,
+      [finished],
+    );
+    const movedAfter = await moveBooking(client, attended, await session(THU));
+    check(
+      !movedAfter.ok &&
+        movedAfter.error.includes("δεν έχει γίνει") &&
+        Number((await bookingRow(attended)).session) === finished,
+      "a booking on a finished class cannot be moved",
+    );
+    const cancelledAfter = await cancelStaffBooking(client, attended);
+    check(
+      !cancelledAfter.ok &&
+        cancelledAfter.error.includes("δεν έχει γίνει") &&
+        (await statusOf(attended)) === "booked",
+      "staff cannot cancel a booking on a finished class",
+    );
+    check(
+      (await cancelStaffBooking(client, onRunning)).ok,
+      "staff can cancel a booking whose class has not ended",
+    );
+    check(
+      (await moveTargets(client, attended))?.classes.length === 0,
+      "a booking on a finished class has nowhere to move",
+    );
+
+    const intoPast = await moveBooking(client, moved, await session("2020-01-06"));
+    check(
+      !intoPast.ok && intoPast.error.includes("ήδη γίνει"),
+      "nobody can be moved into a class that has ended",
+    );
+  }
+
+  // ----- where a booking can move ---------------------------------------
+  {
+    const u = await user("targets");
+    // Covers Monday to Wednesday only.
+    await membership(u, unlimited, null, "2031-03-01", "2031-03-05");
+    const home = await session(MON);
+    const { bookingId } = await booked(u, home);
+    const tueFull = await session(TUE, 1);
+    const occupant = await user("targets-occupant");
+    await unlimitedMarch(occupant);
+    await booked(occupant, tueFull);
+    const tueCancelled = await session(TUE, 10, "cancelled");
+    const wedTaken = await session(WED);
+    await booked(u, await session(WED));
+    const thu = await session(THU);
+
+    const ids = new Set((await moveTargets(client, bookingId))?.classes.map((c) => Number(c.id)));
+    check(ids.has(tueFull), "a full class is somewhere to move, over capacity");
+    check(!ids.has(home), "the class it is in is not a target");
+    check(!ids.has(tueCancelled), "a cancelled class is not a target");
+    check(!ids.has(wedTaken), "a day the member already has a class is not a target");
+    check(!ids.has(thu), "a day the paying membership does not cover is not a target");
+    check((await moveTargets(client, -1)) === null, "an unknown booking has no targets");
   }
 
   // ----- check-in ------------------------------------------------------

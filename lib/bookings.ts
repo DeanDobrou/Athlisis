@@ -2,7 +2,14 @@ import "server-only";
 
 import type { PoolClient } from "pg";
 
+import {
+  type ClassSession,
+  listSessionsForWeek,
+  listWeekBookings,
+  type WeekBooking,
+} from "@/lib/class-sessions";
 import { db, likeLiteral, memberSearch, type Queryable } from "@/lib/db";
+import { weekStart } from "@/lib/gym-time";
 import { describeOverlap, findOverlap } from "@/lib/memberships";
 import { formatMoney } from "@/lib/money";
 import {
@@ -46,6 +53,7 @@ type LockedSession = {
   capacity: number;
   day: string;
   started: boolean;
+  ended: boolean;
 };
 
 /** Locks the class row, since capacity is a count across rows; refuses a cancelled one. */
@@ -58,9 +66,10 @@ async function lockSession(
     status: string;
     day: string;
     started: boolean;
+    ended: boolean;
   }>(
     `SELECT capacity, status, to_char(starts_at, 'YYYY-MM-DD') AS day,
-            starts_at <= now() AS started
+            starts_at <= now() AS started, ends_at < now() AS ended
      FROM class_sessions WHERE id = $1 FOR UPDATE`,
     [sessionId],
   );
@@ -68,13 +77,15 @@ async function lockSession(
   if (rows[0].status === "cancelled") {
     return { ok: false, error: "Το μάθημα έχει ακυρωθεί." };
   }
-  const { capacity, day, started } = rows[0];
-  return { ok: true, capacity, day, started };
+  const { capacity, day, started, ended } = rows[0];
+  return { ok: true, capacity, day, started, ended };
 }
 
 /**
- * One class a day, and a full class is refused, for a booking and a move
- * alike. `exceptBookingId` keeps the booking being moved out of the day count.
+ * One class a day, for a booking and a move alike, and a full class is refused
+ * for a booking. A move, the one caller with `exceptBookingId`, may go over
+ * capacity: staff choose to squeeze someone in, and the class then reads 9/8.
+ * `exceptBookingId` also keeps the booking being moved out of the day count.
  * The count is a separate statement after the lock on purpose, or it could
  * read a snapshot from before a concurrent booking committed and oversell.
  */
@@ -104,6 +115,7 @@ async function placeRefused(
     };
   }
 
+  if (exceptBookingId !== null) return null;
   const { rows: taken } = await client.query<{ count: string }>(
     `SELECT count(*) FROM bookings
      WHERE class_session_id = $1 AND status IN ${HOLDS_A_PLACE}`,
@@ -335,6 +347,28 @@ export async function cancelBooking(
     membershipId,
     unpaidLeftCents: left[0]?.amount_cents ?? null,
   };
+}
+
+/**
+ * Staff cancel a booking, from the web board or the phone. Refused once its
+ * class has ended: with check-in off, a finished class's roster is the record
+ * of who came, and cancelling would hand back a visit that was used.
+ */
+export async function cancelStaffBooking(
+  client: PoolClient,
+  bookingId: number,
+): Promise<CancelResult> {
+  const { rows } = await client.query<{ ended: boolean }>(
+    `SELECT s.ends_at < now() AS ended
+     FROM bookings b
+     JOIN class_sessions s ON s.id = b.class_session_id
+     WHERE b.id = $1`,
+    [bookingId],
+  );
+  if (rows[0]?.ended) {
+    return { ok: false, error: "Ακυρώνεται μόνο κράτηση που δεν έχει γίνει ακόμη." };
+  }
+  return cancelBooking(client, bookingId);
 }
 
 /**
@@ -633,14 +667,83 @@ export async function saveSessionCheckIns(
 
 export type MoveResult = { ok: true } | Refused;
 
+/** Whether the membership that paid for a booking also covers `day`, which a move needs. */
+async function coversDay(client: PoolClient, membershipId: string, day: string) {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM memberships m WHERE m.id = $1 AND ${coversDate("$2::date")}`,
+    [membershipId, day],
+  );
+  return rowCount !== 0;
+}
+
+export type MoveTargets = {
+  booking: { id: string; member_name: string; session_id: string };
+  classes: (ClassSession & { people: WeekBooking[] })[];
+};
+
+/**
+ * Where a booking can move, by moveBooking's own rules and writing nothing:
+ * the other classes of its week that have not ended, on a day the member has
+ * no other class, that the membership that paid covers. A full class is in,
+ * as a move may go over capacity. None once the booking's own class has
+ * ended. Null for an unknown or cancelled booking.
+ */
+export async function moveTargets(
+  client: PoolClient,
+  bookingId: number,
+): Promise<MoveTargets | null> {
+  const { rows } = await client.query<{
+    user_id: string;
+    member_name: string;
+    session_id: string;
+    membership_id: string;
+    day: string;
+    movable: boolean;
+  }>(
+    `SELECT b.user_id, u.first_name || ' ' || u.last_name AS member_name,
+            b.class_session_id AS session_id, b.membership_id,
+            to_char(s.starts_at, 'YYYY-MM-DD') AS day,
+            b.status = 'booked' AND s.ends_at >= now() AS movable
+     FROM bookings b
+     JOIN users u ON u.id = b.user_id
+     JOIN class_sessions s ON s.id = b.class_session_id
+     WHERE b.id = $1 AND b.status <> 'cancelled'`,
+    [bookingId],
+  );
+  if (rows.length === 0) return null;
+  const from = rows[0];
+  const booking = { id: String(bookingId), member_name: from.member_name, session_id: from.session_id };
+  if (!from.movable) return { booking, classes: [] };
+
+  const week = weekStart(from.day);
+  const [classes, bookings] = await Promise.all([
+    listSessionsForWeek(week, client),
+    listWeekBookings(week, client),
+  ]);
+  const open: MoveTargets["classes"] = [];
+  for (const c of classes) {
+    if (c.id === from.session_id || c.status === "cancelled" || c.is_past) continue;
+    const session = { ok: true as const, capacity: c.capacity, day: c.day, started: false, ended: false };
+    if (await placeRefused(client, from.user_id, Number(c.id), session, bookingId)) continue;
+    if (!(await coversDay(client, from.membership_id, c.day))) continue;
+    open.push({ ...c, people: bookings.filter((b) => b.session_id === c.id) });
+  }
+  return { booking, classes: open };
+}
+
 /**
  * Moves a booking to another class by updating it in place: the same booking,
  * the same membership and the same visit, on a different class. Nothing is
  * refunded or spent, so this is not a cancel and a rebook - and a member who
  * owes money can still be moved, because a move is not a new promise to pay.
  *
- * The destination still has to meet the rules a booking meets: the class is
- * running and has a free place, and the member has no other class that day.
+ * Only a booking whose class has not ended moves. With check-in off, a booking
+ * on a finished class still reads as booked, but the class happened: moving it
+ * would rewrite who came and spend the visit again later.
+ *
+ * The destination still has to meet the rules a booking meets, but one: the
+ * class is running and the member has no other class that day. It may be
+ * full, as staff can put someone over capacity.
  * The membership that paid must also cover the new day. When it does not, the
  * move is refused rather than quietly charging a different membership, and
  * staff cancel and book instead.
@@ -658,14 +761,17 @@ export async function moveBooking(
     status: string;
     class_session_id: string;
     membership_id: string;
+    ended: boolean;
   }>(
-    `SELECT status, class_session_id, membership_id
-     FROM bookings WHERE id = $1 FOR UPDATE`,
+    `SELECT b.status, b.class_session_id, b.membership_id, s.ends_at < now() AS ended
+     FROM bookings b
+     JOIN class_sessions s ON s.id = b.class_session_id
+     WHERE b.id = $1 FOR UPDATE OF b`,
     [bookingId],
   );
   if (booking.length === 0) return { ok: false, error: "Άγνωστη κράτηση." };
   const from = booking[0];
-  if (from.status !== "booked") {
+  if (from.status !== "booked" || from.ended) {
     return {
       ok: false,
       error: "Μετακινείται μόνο κράτηση που δεν έχει γίνει ακόμη.",
@@ -675,6 +781,7 @@ export async function moveBooking(
 
   const target = await lockSession(client, targetSessionId);
   if (!target.ok) return target;
+  if (target.ended) return { ok: false, error: "Το μάθημα έχει ήδη γίνει." };
 
   const refused = await placeRefused(
     client,
@@ -685,11 +792,7 @@ export async function moveBooking(
   );
   if (refused) return refused;
 
-  const { rowCount: covered } = await client.query(
-    `SELECT 1 FROM memberships m WHERE m.id = $1 AND ${coversDate("$2::date")}`,
-    [from.membership_id, target.day],
-  );
-  if (!covered) {
+  if (!(await coversDay(client, from.membership_id, target.day))) {
     return {
       ok: false,
       error:
