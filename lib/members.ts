@@ -327,44 +327,21 @@ async function memberRows(
   return rows;
 }
 
-export type MemberCounts = {
-  all: number;
-  quiet: number;
-  inactive: number;
-  admins: number;
-};
+export type ListedMember = MemberRow & { quiet: boolean };
 
 /**
- * The phone's Μέλη: members matching `q` in `filter` (all, quiet, inactive or
- * admins), and how many of the matches each filter holds.
+ * The phone's Μέλη: every member with their one-line summary, and whether they
+ * have gone quiet (listQuiet), which only the server can tell. The phone
+ * filters and searches the rest itself.
  *
  * shortcut: not paged; page it past a few hundred members.
  */
 export async function adminMembers(
-  filter: string,
-  q: string,
   runner: Queryable = db(),
-): Promise<{ members: MemberRow[]; counts: MemberCounts }> {
+): Promise<{ members: ListedMember[] }> {
   const quiet = new Set((await listQuiet(runner)).map((r) => r.id));
-  const rows = await memberRows(runner, memberSearch("$1"), [
-    `%${likeLiteral(q.trim())}%`,
-  ]);
-  const lists = {
-    all: rows,
-    quiet: rows.filter((m) => quiet.has(m.id)),
-    inactive: rows.filter((m) => m.status === "inactive"),
-    admins: rows.filter((m) => m.role === "admin"),
-  };
-  const key = Object.hasOwn(lists, filter) ? (filter as keyof typeof lists) : "all";
-  return {
-    members: lists[key],
-    counts: {
-      all: rows.length,
-      quiet: lists.quiet.length,
-      inactive: lists.inactive.length,
-      admins: lists.admins.length,
-    },
-  };
+  const rows = await memberRows(runner, "true", []);
+  return { members: rows.map((m) => ({ ...m, quiet: quiet.has(m.id) })) };
 }
 
 /** One member as the phone's card shows them, or null. */

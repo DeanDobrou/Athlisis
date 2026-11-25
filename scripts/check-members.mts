@@ -53,10 +53,13 @@ await run(async () => {
   );
 
   // ----- the list and its one-line summaries ---------------------------
-  const ids = async (filter: string, q = "card-") =>
-    (await adminMembers(filter, q, client)).members.map((m) => Number(m.id));
-  const { members } = await adminMembers("all", "card-", client);
+  // Every member comes back; these are the ones this check made.
+  const members = (await adminMembers(client)).members.filter((m) =>
+    m.last_name.startsWith("card-"),
+  );
   const of = (u: number) => members.find((m) => Number(m.id) === u);
+  const where = (test: (m: (typeof members)[number]) => boolean) =>
+    members.filter(test).map((m) => Number(m.id)).join();
 
   check(
     of(covered)?.covering?.starts_on === addDays(today, -5) &&
@@ -86,19 +89,11 @@ await run(async () => {
   );
 
   check(
-    (await ids("quiet")).join() === String(quiet) &&
-      (await ids("inactive")).join() === String(gone) &&
-      (await ids("admins")).join() === String(boss) &&
+    where((m) => m.quiet) === String(quiet) &&
+      where((m) => m.status === "inactive") === String(gone) &&
+      where((m) => m.role === "admin") === String(boss) &&
       members.length === 7,
-    "each filter holds its own members, and all of them holds everyone",
-  );
-  const found = await adminMembers("inactive", "card-never", client);
-  check(
-    (await ids("all", "card-never")).join() === String(never) &&
-      found.members.length === 0 &&
-      found.counts.all === 1 &&
-      found.counts.inactive === 0,
-    "the search narrows the list, and the counts follow it",
+    "the list holds everyone, each with what the phone's filters need",
   );
   // The bad email stops the insert if the role check ever lets this through.
   const badRole = await createMember(
@@ -112,12 +107,6 @@ await run(async () => {
     "field" in badRole && badRole.field === "role",
     "a new member with a role that is neither member nor admin is refused",
   );
-  const { counts } = await adminMembers("all", "", client);
-  const sizes: boolean[] = [];
-  for (const f of ["all", "quiet", "inactive", "admins"] as const) {
-    sizes.push((await ids(f, "")).length === counts[f]);
-  }
-  check(sizes.every(Boolean), "the count on each filter matches what it lists");
 
   // ----- saving only what was sent -------------------------------------
   const saved = (u: number) => getMember(String(u), client);
