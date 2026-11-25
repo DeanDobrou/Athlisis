@@ -557,11 +557,9 @@ await run(async () => {
       addDays(today, 25),
     ]);
 
-    // Every membership comes back; these are the ones this check made.
-    const w9 = async (scope: string) =>
-      (await adminMemberships(scope, client)).memberships.filter((m) =>
-        m.member_name.includes("w9-"),
-      );
+    // The search keeps to the ones this check made.
+    const w9 = async (scope: string, q = "w9-", before: string | null = null, limit = 50) =>
+      (await adminMemberships(scope, q, before, client, limit))?.memberships ?? [];
     const all = await w9("all");
     const current = await w9("current");
     const where = (test: (m: (typeof all)[number]) => boolean) =>
@@ -582,6 +580,24 @@ await run(async () => {
     check(
       all.length === 5 && current.length === 3,
       "current leaves out what is over, and all holds every one",
+    );
+    const first = await adminMemberships("all", "w9-", null, client, 2);
+    const second = await adminMemberships("all", "w9-", first?.next ?? "", client, 2);
+    const third = await adminMemberships("all", "w9-", second?.next ?? "", client, 2);
+    check(
+      [first, second, third].map((p) => p?.memberships.length).join() === "2,2,1" &&
+        third?.next === null &&
+        new Set([first, second, third].flatMap((p) => p?.memberships.map((m) => m.id) ?? []))
+          .size === 5,
+      "all pages on by cursor, each membership once, and the last page says so",
+    );
+    check(
+      (await adminMemberships("all", "w9-", "not-a-cursor", client)) === null,
+      "a made-up cursor is refused",
+    );
+    check(
+      (await w9("all", "w9-owing")).length === 1 && (await w9("current", "w9-lapsed")).length === 0,
+      "the search runs on the server, over the whole history",
     );
 
     check(

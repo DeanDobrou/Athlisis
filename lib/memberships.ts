@@ -347,30 +347,61 @@ export async function listMemberships(
 
 export type ListedMembership = Membership & { ending: boolean };
 
+/** How many memberships one page of the phone's Όλες holds. */
+export const ALL_PAGE_SIZE = 50;
+
 /**
- * The phone's Συνδρομές. "current" is every membership not over yet (owed,
- * due later, starting later, running) and any the renewals list holds; "all"
- * is every membership. Each says whether it is ending (listRenewals), which
- * only the server can tell; the phone filters and searches the rest itself.
- *
- * shortcut: "all" is not paged; page it once members hold years of history.
+ * The phone's Συνδρομές, matching `q`. "current" is every membership not over
+ * yet (owed, due later, starting later, running) and any the renewals list
+ * holds, all at once: about one per member, whatever the history. "all" is
+ * every membership, newest first, a page at a time: pass a page's `next` as
+ * `before` for the page after it; `next` is null on the last. Each says
+ * whether it is ending (listRenewals). Null for a `before` this did not return.
  */
 export async function adminMemberships(
   scope: string,
+  q: string,
+  before: string | null,
   runner: Queryable = db(),
-): Promise<{ memberships: ListedMembership[] }> {
-  const { from, values } = filteredFrom({});
+  limit = ALL_PAGE_SIZE,
+): Promise<{ memberships: ListedMembership[]; next: string | null } | null> {
+  const cursor = before === null ? null : /^(\d{4}-\d{2}-\d{2})_(\d+)$/.exec(before);
+  if (before !== null && !cursor) return null;
+  const all = scope === "all";
+  const ending = (await listRenewals(runner)).map((r) => r.id);
+
+  const values: unknown[] = all ? [] : [ending];
+  const where = [
+    all
+      ? "true"
+      : `(${membershipState()} NOT IN ('completed', 'inactive') OR m.id = ANY($1::bigint[]))`,
+  ];
+  if (q.trim()) {
+    values.push(`%${likeLiteral(q.trim())}%`);
+    where.push(memberSearch(`$${values.length}`));
+  }
+  if (all && cursor) {
+    values.push(cursor[1], cursor[2]);
+    where.push(`(m.starts_on, m.id) < ($${values.length - 1}::date, $${values.length}::bigint)`);
+  }
+  if (all) values.push(limit + 1);
+
   const { rows } = await runner.query<Membership>(
-    `SELECT ${COLUMNS} ${from} ORDER BY m.starts_on DESC, m.id DESC`,
+    `SELECT ${COLUMNS}
+     FROM memberships m
+     JOIN plans p ON p.id = m.plan_id
+     JOIN users u ON u.id = m.user_id
+     WHERE ${where.join(" AND ")}
+     ORDER BY m.starts_on DESC, m.id DESC
+     ${all ? `LIMIT $${values.length}` : ""}`,
     values,
   );
-  const ending = new Set((await listRenewals(runner)).map((r) => r.id));
-  const listed = rows.map((m) => ({ ...m, ending: ending.has(m.id) }));
+  const page = all ? rows.slice(0, limit) : rows;
+  const last = page[page.length - 1];
+  const endingIds = new Set(ending);
   return {
-    memberships:
-      scope === "all"
-        ? listed
-        : listed.filter((m) => m.ending || (m.state !== "completed" && m.state !== "inactive")),
+    memberships: page.map((m) => ({ ...m, ending: endingIds.has(m.id) })),
+    next: all && rows.length > limit && last ? `${last.starts_on}_${last.id}` : null,
   };
 }
 
