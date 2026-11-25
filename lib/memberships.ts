@@ -274,14 +274,31 @@ export type MemberPastMembership = {
 export const HISTORY_PAGE_SIZE = 20;
 
 /**
+ * Keyset paging over memberships newest first, by (starts_on, id): a page's
+ * `next` cursor, sent back as `before`, as [starts_on, id]. Null for no
+ * cursor (the first page), undefined for one this file never returned.
+ */
+function readCursor(before: string | null): [string, string] | null | undefined {
+  if (before === null) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})_(\d+)$/.exec(before);
+  return match ? [match[1], match[2]] : undefined;
+}
+
+/** Rows fetched with one more than `limit`, as a page and the cursor after it (null on the last). */
+function toPage<T extends { id: string; starts_on: string }>(rows: T[], limit: number) {
+  const memberships = rows.slice(0, limit);
+  const last = memberships[memberships.length - 1];
+  return { memberships, next: rows.length > limit && last ? `${last.starts_on}_${last.id}` : null };
+}
+
+/**
  * A member's own past memberships for their phone, newest first: the paid
  * ones memberMemberships() leaves out, so a period that has ended or a pack
  * used up. An unpaid one stays in memberMemberships() until it is collected,
  * and a scheduled one until its pay date.
  *
- * Pages by keyset: pass the `next` of one page as `before` to get the page
- * after it; `next` is null on the last page. Null for a `before` that is not
- * a cursor this returned.
+ * A page at a time (see readCursor). Null for a `before` that is not a
+ * cursor this returned.
  */
 export async function memberHistory(
   userId: number,
@@ -289,8 +306,8 @@ export async function memberHistory(
   runner: Queryable = db(),
   limit = HISTORY_PAGE_SIZE,
 ): Promise<{ memberships: MemberPastMembership[]; next: string | null } | null> {
-  const cursor = before === null ? null : /^(\d{4}-\d{2}-\d{2})_(\d+)$/.exec(before);
-  if (before !== null && !cursor) return null;
+  const cursor = readCursor(before);
+  if (cursor === undefined) return null;
 
   const { rows } = await runner.query<MemberPastMembership>(
     `SELECT m.id, p.name AS plan_name,
@@ -305,15 +322,9 @@ export async function memberHistory(
        AND ($2::date IS NULL OR (m.starts_on, m.id) < ($2::date, $3::bigint))
      ORDER BY m.starts_on DESC, m.id DESC
      LIMIT $4`,
-    [userId, cursor?.[1] ?? null, cursor?.[2] ?? null, limit + 1],
+    [userId, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
   );
-
-  const memberships = rows.slice(0, limit);
-  const last = memberships[memberships.length - 1];
-  return {
-    memberships,
-    next: rows.length > limit && last ? `${last.starts_on}_${last.id}` : null,
-  };
+  return toPage(rows, limit);
 }
 
 export type MembershipFilter = {
@@ -345,64 +356,64 @@ export async function listMemberships(
   );
 }
 
-export type ListedMembership = Membership & { ending: boolean };
+/** `ending` is the membership's place in listRenewals(), so the phone keeps that order; null if not there. */
+export type ListedMembership = Membership & { ending: number | null };
 
 /** How many memberships one page of the phone's Όλες holds. */
 export const ALL_PAGE_SIZE = 50;
 
 /**
- * The phone's Συνδρομές, matching `q`. "current" is every membership not over
- * yet (owed, due later, starting later, running) and any the renewals list
- * holds, all at once: about one per member, whatever the history. "all" is
- * every membership, newest first, a page at a time: pass a page's `next` as
- * `before` for the page after it; `next` is null on the last. Each says
- * whether it is ending (listRenewals). Null for a `before` this did not return.
+ * The phone's Συνδρομές chips, matching `q`: every membership not over yet
+ * (owed, due later, starting later, running) and any the renewals list holds,
+ * all at once, which is about one per member whatever the history.
  */
-export async function adminMemberships(
-  scope: string,
+export async function currentMemberships(
   q: string,
-  before: string | null,
   runner: Queryable = db(),
-  limit = ALL_PAGE_SIZE,
-): Promise<{ memberships: ListedMembership[]; next: string | null } | null> {
-  const cursor = before === null ? null : /^(\d{4}-\d{2}-\d{2})_(\d+)$/.exec(before);
-  if (before !== null && !cursor) return null;
-  const all = scope === "all";
+): Promise<ListedMembership[]> {
   const ending = (await listRenewals(runner)).map((r) => r.id);
-
-  const values: unknown[] = all ? [] : [ending];
-  const where = [
-    all
-      ? "true"
-      : `(${membershipState()} NOT IN ('completed', 'inactive') OR m.id = ANY($1::bigint[]))`,
-  ];
-  if (q.trim()) {
-    values.push(`%${likeLiteral(q.trim())}%`);
-    where.push(memberSearch(`$${values.length}`));
-  }
-  if (all && cursor) {
-    values.push(cursor[1], cursor[2]);
-    where.push(`(m.starts_on, m.id) < ($${values.length - 1}::date, $${values.length}::bigint)`);
-  }
-  if (all) values.push(limit + 1);
-
+  const values: unknown[] = [ending];
+  if (q.trim()) values.push(`%${likeLiteral(q.trim())}%`);
   const { rows } = await runner.query<Membership>(
     `SELECT ${COLUMNS}
      FROM memberships m
      JOIN plans p ON p.id = m.plan_id
      JOIN users u ON u.id = m.user_id
-     WHERE ${where.join(" AND ")}
-     ORDER BY m.starts_on DESC, m.id DESC
-     ${all ? `LIMIT $${values.length}` : ""}`,
+     WHERE (${membershipState()} NOT IN ('completed', 'inactive') OR m.id = ANY($1::bigint[]))
+       ${q.trim() ? `AND ${memberSearch("$2")}` : ""}
+     ORDER BY m.starts_on DESC, m.id DESC`,
     values,
   );
-  const page = all ? rows.slice(0, limit) : rows;
-  const last = page[page.length - 1];
-  const endingIds = new Set(ending);
-  return {
-    memberships: page.map((m) => ({ ...m, ending: endingIds.has(m.id) })),
-    next: all && rows.length > limit && last ? `${last.starts_on}_${last.id}` : null,
-  };
+  const place = new Map(ending.map((id, i) => [id, i]));
+  return rows.map((m) => ({ ...m, ending: place.get(m.id) ?? null }));
+}
+
+/**
+ * The phone's Όλες: every membership matching `q`, newest first, a page at a
+ * time (see readCursor). Null for a `before` this did not return.
+ */
+export async function membershipPage(
+  q: string,
+  before: string | null,
+  runner: Queryable = db(),
+  limit = ALL_PAGE_SIZE,
+): Promise<{ memberships: Membership[]; next: string | null } | null> {
+  const cursor = readCursor(before);
+  if (cursor === undefined) return null;
+  const values: unknown[] = [cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1];
+  if (q.trim()) values.push(`%${likeLiteral(q.trim())}%`);
+  const { rows } = await runner.query<Membership>(
+    `SELECT ${COLUMNS}
+     FROM memberships m
+     JOIN plans p ON p.id = m.plan_id
+     JOIN users u ON u.id = m.user_id
+     WHERE ($1::date IS NULL OR (m.starts_on, m.id) < ($1::date, $2::bigint))
+       ${q.trim() ? `AND ${memberSearch("$4")}` : ""}
+     ORDER BY m.starts_on DESC, m.id DESC
+     LIMIT $3`,
+    values,
+  );
+  return toPage(rows, limit);
 }
 
 /** The FROM and WHERE for the memberships matching `filter`'s search, state, plan and payment. */

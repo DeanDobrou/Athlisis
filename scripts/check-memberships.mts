@@ -22,12 +22,13 @@ const { cancelBooking, voidUnpaidMembership } = await import(
   "@/lib/bookings"
 );
 const {
-  adminMemberships,
+  currentMemberships,
   findOverlap,
   getMembershipDetail,
   hasCoverageToday,
   memberHistory,
   memberMemberships,
+  membershipPage,
   visitsAfterEdit,
   patchMembership,
   PAYMENT_WHERE,
@@ -36,6 +37,7 @@ const {
 } = await import("@/lib/memberships");
 const { addDays, formatDate, todayInGym } = await import("@/lib/gym-time");
 const { membershipState } = await import("@/lib/rules");
+const { listRenewals } = await import("@/lib/dashboard");
 
 await run(async () => {
   const pack1 = await plan(1, 1000);
@@ -558,19 +560,26 @@ await run(async () => {
     ]);
 
     // The search keeps to the ones this check made.
-    const w9 = async (scope: string, q = "w9-", before: string | null = null, limit = 50) =>
-      (await adminMemberships(scope, q, before, client, limit))?.memberships ?? [];
-    const all = await w9("all");
-    const current = await w9("current");
-    const where = (test: (m: (typeof all)[number]) => boolean) =>
+    const page = (q: string, before: string | null = null, limit = 50) =>
+      membershipPage(q, before, client, limit);
+    const all = (await page("w9-"))?.memberships ?? [];
+    const current = await currentMemberships("w9-", client);
+    const where = (test: (m: (typeof current)[number]) => boolean) =>
       current.filter(test).map((m) => Number(m.id)).join();
     check(
       where((m) => m.state === "unpaid") === String(unpaid),
       "what is owed is among the current ones",
     );
     check(
-      where((m) => m.ending) === String(endingSoon),
+      where((m) => m.ending !== null) === String(endingSoon),
       "ending marks a month about to end, not one that ran out long ago",
+    );
+    const renewals = (await listRenewals(client)).map((r) => r.id);
+    check(
+      current.every((m) =>
+        m.ending === null ? !renewals.includes(m.id) : renewals[m.ending] === m.id,
+      ),
+      "ending is the place in the renewals list, so the phone shows the web's order",
     );
     check(
       where((m) => m.state === "active" || m.state === "scheduled") ===
@@ -581,9 +590,9 @@ await run(async () => {
       all.length === 5 && current.length === 3,
       "current leaves out what is over, and all holds every one",
     );
-    const first = await adminMemberships("all", "w9-", null, client, 2);
-    const second = await adminMemberships("all", "w9-", first?.next ?? "", client, 2);
-    const third = await adminMemberships("all", "w9-", second?.next ?? "", client, 2);
+    const first = await page("w9-", null, 2);
+    const second = await page("w9-", first?.next ?? "", 2);
+    const third = await page("w9-", second?.next ?? "", 2);
     check(
       [first, second, third].map((p) => p?.memberships.length).join() === "2,2,1" &&
         third?.next === null &&
@@ -592,11 +601,12 @@ await run(async () => {
       "all pages on by cursor, each membership once, and the last page says so",
     );
     check(
-      (await adminMemberships("all", "w9-", "not-a-cursor", client)) === null,
+      (await page("w9-", "not-a-cursor")) === null,
       "a made-up cursor is refused",
     );
     check(
-      (await w9("all", "w9-owing")).length === 1 && (await w9("current", "w9-lapsed")).length === 0,
+      (await page("w9-owing"))?.memberships.length === 1 &&
+        (await currentMemberships("w9-lapsed", client)).length === 0,
       "the search runs on the server, over the whole history",
     );
 
