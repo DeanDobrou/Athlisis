@@ -345,53 +345,32 @@ export async function listMemberships(
   );
 }
 
-export type MembershipCounts = {
-  unpaid: number;
-  ending: number;
-  active: number;
-  all: number;
-};
+export type ListedMembership = Membership & { ending: boolean };
 
 /**
- * The phone's Συνδρομές: memberships of `plan` matching `q` in `filter`
- * (unpaid, ending, active or all), how many each filter holds and the total
- * owed among them. Ending is listRenewals(), soonest first. Active includes
- * scheduled, since a member paying at the end is training now.
+ * The phone's Συνδρομές. "current" is every membership not over yet (owed,
+ * due later, starting later, running) and any the renewals list holds; "all"
+ * is every membership. Each says whether it is ending (listRenewals), which
+ * only the server can tell; the phone filters and searches the rest itself.
  *
- * shortcut: not paged; page it past a few hundred memberships.
+ * shortcut: "all" is not paged; page it once members hold years of history.
  */
 export async function adminMemberships(
-  filter: string,
-  plan: string,
-  q: string,
+  scope: string,
   runner: Queryable = db(),
-): Promise<{
-  memberships: Membership[];
-  counts: MembershipCounts;
-  owed_cents: number;
-}> {
-  const { from, values } = filteredFrom({ q: q.trim(), plan });
+): Promise<{ memberships: ListedMembership[] }> {
+  const { from, values } = filteredFrom({});
   const { rows } = await runner.query<Membership>(
     `SELECT ${COLUMNS} ${from} ORDER BY m.starts_on DESC, m.id DESC`,
     values,
   );
-  const byId = new Map(rows.map((m) => [m.id, m]));
-  const lists = {
-    unpaid: rows.filter((m) => m.state === "unpaid"),
-    ending: (await listRenewals(runner)).flatMap((r) => byId.get(r.id) ?? []),
-    active: rows.filter((m) => m.state === "active" || m.state === "scheduled"),
-    all: rows,
-  };
-  const key = Object.hasOwn(lists, filter) ? (filter as keyof typeof lists) : "all";
+  const ending = new Set((await listRenewals(runner)).map((r) => r.id));
+  const listed = rows.map((m) => ({ ...m, ending: ending.has(m.id) }));
   return {
-    memberships: lists[key],
-    counts: {
-      unpaid: lists.unpaid.length,
-      ending: lists.ending.length,
-      active: lists.active.length,
-      all: rows.length,
-    },
-    owed_cents: lists.unpaid.reduce((sum, m) => sum + m.amount_cents, 0),
+    memberships:
+      scope === "all"
+        ? listed
+        : listed.filter((m) => m.ending || (m.state !== "completed" && m.state !== "inactive")),
   };
 }
 

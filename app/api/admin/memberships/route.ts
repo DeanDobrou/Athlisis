@@ -2,25 +2,16 @@ import { fail, jsonBody, refused, requireAdminApi } from "@/lib/api";
 import { monthTake } from "@/lib/dashboard";
 import { withTransaction } from "@/lib/db";
 import { adminMemberships, postMembership } from "@/lib/memberships";
-import { listPlans } from "@/lib/plans";
 
-/** Memberships of `plan` matching `q` in `filter`, with the counts, the total owed, this month's takings and the plans. */
+/** The memberships in `scope` (current, or all), with this month's takings. */
 export async function GET(request: Request) {
   const admin = await requireAdminApi(request);
   if (admin instanceof Response) return admin;
 
-  const params = new URL(request.url).searchParams;
-  const [list, month, plans] = await Promise.all([
-    adminMemberships(
-      params.get("filter") ?? "all",
-      params.get("plan") ?? "",
-      params.get("q") ?? "",
-    ),
-    monthTake(),
-    listPlans(),
-  ]);
+  const scope = new URL(request.url).searchParams.get("scope") ?? "current";
+  const [list, month] = await Promise.all([adminMemberships(scope), monthTake()]);
   return Response.json(
-    { ...list, month, plans },
+    { ...list, month },
     { headers: { "Cache-Control": "private, no-cache" } },
   );
 }

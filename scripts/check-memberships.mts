@@ -557,33 +557,31 @@ await run(async () => {
       addDays(today, 25),
     ]);
 
-    const list = async (filter: string, q = "w9-", p = "") =>
-      adminMemberships(filter, p, q, client);
-    const ids = async (filter: string) =>
-      (await list(filter)).memberships.map((m) => Number(m.id)).join();
-    const all = await list("all");
+    // Every membership comes back; these are the ones this check made.
+    const w9 = async (scope: string) =>
+      (await adminMemberships(scope, client)).memberships.filter((m) =>
+        m.member_name.includes("w9-"),
+      );
+    const all = await w9("all");
+    const current = await w9("current");
+    const where = (test: (m: (typeof all)[number]) => boolean) =>
+      current.filter(test).map((m) => Number(m.id)).join();
     check(
-      (await ids("unpaid")) === String(unpaid) && all.owed_cents === 6000,
-      "the unpaid filter holds what is owed, and the total adds it up",
+      where((m) => m.state === "unpaid") === String(unpaid),
+      "what is owed is among the current ones",
     );
     check(
-      (await ids("ending")) === String(endingSoon),
-      "ending holds a month about to end, not one that ran out long ago",
+      where((m) => m.ending) === String(endingSoon),
+      "ending marks a month about to end, not one that ran out long ago",
     );
     check(
-      (await ids("active")) === `${paysLater},${endingSoon}`,
-      "active holds the running months, one paid at its end included",
+      where((m) => m.state === "active" || m.state === "scheduled") ===
+        `${paysLater},${endingSoon}`,
+      "the running months are current, one paid at its end included",
     );
     check(
-      JSON.stringify(all.counts) ===
-        JSON.stringify({ unpaid: 1, ending: 1, active: 2, all: 5 }) &&
-        all.owed_cents === 6000,
-      "each filter counts its own, all counts everything, and a later pay date is not owed",
-    );
-    check(
-      (await list("all", "w9-owing")).memberships.length === 1 &&
-        (await list("all", "w9-", String(pack))).memberships.length === 1,
-      "the search and the plan narrow the list",
+      all.length === 5 && current.length === 3,
+      "current leaves out what is over, and all holds every one",
     );
 
     check(
