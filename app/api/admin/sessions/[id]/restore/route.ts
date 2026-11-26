@@ -2,7 +2,7 @@ import { fail, refused, requireAdminApi } from "@/lib/api";
 import { restoreSession } from "@/lib/class-sessions";
 import { parseId } from "@/lib/utils";
 
-/** Brings a cancelled class back; its bookings stay cancelled. */
+/** Brings a cancelled class back; its bookings stay cancelled, and `notice` says so. */
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -15,5 +15,5 @@ export async function POST(
 
   const failed = await restoreSession(id);
   if (failed) return refused(failed);
-  return Response.json({ ok: true });
+  return Response.json({ notice: "Το μάθημα επανήλθε. Οι κρατήσεις δεν επιστρέφουν." });
 }
