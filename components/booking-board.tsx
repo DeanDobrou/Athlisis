@@ -97,6 +97,7 @@ export function BookingBoard({
   const isMobile = useIsMobile();
 
   const justDragged = useRef(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
@@ -219,7 +220,10 @@ export function BookingBoard({
           },
         }}
       >
-        <div className="overflow-x-auto pb-2">
+        {/* relative: the sr-only labels in the chips are absolute, and without
+            a positioned ancestor here they escape this scroll box, widen the
+            page past the phone's screen, and the phone zooms out to fit. */}
+        <div className="relative overflow-x-auto pb-2">
           <div
             className="grid gap-2"
             style={{
@@ -289,7 +293,17 @@ export function BookingBoard({
           if (!open) setAddingTo(null);
         }}
       >
-        <SheetContent side={isMobile ? "bottom" : "right"}>
+        {/* A bottom sheet grows with its content, and its top, with the
+            search, went off the screen once the list was longer than it.
+            On a phone focus goes to the sheet, not the search, so the keyboard
+            stays down: Base UI does this itself only when its own trigger
+            opens the sheet, and + opens it through state. */}
+        <SheetContent
+          ref={sheetRef}
+          initialFocus={isMobile ? sheetRef : undefined}
+          side={isMobile ? "bottom" : "right"}
+          className="data-[side=bottom]:max-h-[80dvh]"
+        >
           {addClass && (
             <AddSheet
               cls={addClass}
