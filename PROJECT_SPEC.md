@@ -842,6 +842,15 @@ Non-negotiables:
 The mobile app never touches the VPS - Expo/EAS builds it and the stores
 distribute it; the server only serves the API.
 
+**Forcing an app update.** `MINIMUM` in `app/api/app-version/route.ts` sets the
+oldest version each platform may run (e.g. `android: "1.2.0"`); raising it is
+an edit and a deploy. The app reads it when it opens and when it comes back to
+the foreground, and below the minimum it shows only a screen with a button to
+its store page. Raise a platform's minimum only once its store page already
+offers the new version, or people are sent to update to something they cannot
+get. `null` means no minimum, and an app that cannot reach the server is never
+blocked. Apps before 1.1.0 do not read it.
+
 ### Git
 
 `master` = production, `develop` = integration, `feature/*` → `develop`.
@@ -981,6 +990,7 @@ Cloudflare.
 | `components/action-button.tsx` | every one-click action (copy, cancel or restore a class, welcome email, delete): runs it, asks first when told to, toasts the error or notice | done |
 | `scripts/migrate.mjs` | migration runner (`--dry-run`) | done |
 | `app/api/health/route.ts` | connectivity smoke test | done |
+| `app/api/app-version/route.ts` | public: `MINIMUM`, the oldest app version each platform may run (`null` for none); an older app shows only an update screen (§9) | done |
 | `app/page.tsx` | redirects to `/dashboard` | done |
 | `lib/password.ts` | scrypt hash/verify; run directly to mint a hash | done |
 | `lib/session.ts` | JWT cookie sign/verify, `requireAdmin()` - the real gate | done |
