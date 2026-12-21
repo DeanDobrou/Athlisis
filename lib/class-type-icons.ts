@@ -4,8 +4,8 @@
  * under that key and colours it with the type's colour. Keys name the
  * picture, not the type, so a type can be renamed or share a drawing.
  *
- * The drawings themselves: components/class-type-icon.tsx here, and the SVG
- * files in design/class-type-icons/ for the mobile app.
+ * The drawings themselves are public/class-type-icons/<key>.svg. To add one,
+ * put its file there and its key here, then copy the file to the mobile app.
  */
 export const CLASS_TYPE_ICONS = {
   squat: "Κάθισμα",
