@@ -25,7 +25,7 @@ export type SessionStatus = "scheduled" | "cancelled";
  */
 export const DEFAULT_CAPACITY = 8;
 
-export type SessionType = Pick<ClassType, "id" | "name" | "color_hex">;
+export type SessionType = Pick<ClassType, "id" | "name" | "color_hex" | "icon">;
 
 export type ClassSession = {
   id: string;
@@ -61,7 +61,8 @@ const COLUMNS = `s.id,
         -- number, so these ids would arrive as 5 while every other id in the
         -- app is the string "5" that node-postgres gives for bigint. The
         -- checkbox prefill compares them and silently matched nothing.
-        'id', t.id::text, 'name', t.name, 'color_hex', t.color_hex
+        'id', t.id::text, 'name', t.name, 'color_hex', t.color_hex,
+        'icon', t.icon
       )
       ORDER BY t.name
     ) FILTER (WHERE t.id IS NOT NULL),

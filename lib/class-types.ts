@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isClassTypeIcon } from "@/lib/class-type-icons";
 import { db, hasPgCode } from "@/lib/db";
 import { type Fields, type FormError, parseId } from "@/lib/utils";
 
@@ -8,9 +9,11 @@ export type ClassType = {
   id: string;
   name: string;
   color_hex: string | null;
+  /** A key from lib/class-type-icons.ts, or null for no drawing. */
+  icon: string | null;
 };
 
-const COLUMNS = `id, name, color_hex`;
+const COLUMNS = `id, name, color_hex, icon`;
 
 // ponytail: no pagination. A gym runs a handful of class types.
 export async function listClassTypes(): Promise<ClassType[]> {
@@ -35,7 +38,9 @@ const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 function parseFields(
   get: Fields,
-): { name: string; colorHex: string | null } | Required<FormError> {
+):
+  | { name: string; colorHex: string | null; icon: string | null }
+  | Required<FormError> {
   const name = get("name").trim().slice(0, 100);
   if (!name) return { field: "name", error: "Το όνομα είναι υποχρεωτικό." };
 
@@ -44,7 +49,16 @@ function parseFields(
     return { field: "color_hex", error: "Διάλεξε χρώμα." };
   }
 
-  return { name, colorHex: colorHex ? colorHex.toUpperCase() : null };
+  const icon = get("icon").trim();
+  if (icon && !isClassTypeIcon(icon)) {
+    return { field: "icon", error: "Διάλεξε εικονίδιο από τη λίστα." };
+  }
+
+  return {
+    name,
+    colorHex: colorHex ? colorHex.toUpperCase() : null,
+    icon: icon || null,
+  };
 }
 
 /** Adds a class type, or says why not. */
@@ -55,8 +69,8 @@ export async function createClassType(
   if ("error" in f) return f;
 
   await db().query(
-    "INSERT INTO class_types (name, color_hex) VALUES ($1, $2)",
-    [f.name, f.colorHex],
+    "INSERT INTO class_types (name, color_hex, icon) VALUES ($1, $2, $3)",
+    [f.name, f.colorHex, f.icon],
   );
   return undefined;
 }
@@ -70,8 +84,8 @@ export async function updateClassType(
   if ("error" in f) return f;
 
   const { rowCount } = await db().query(
-    "UPDATE class_types SET name = $1, color_hex = $2 WHERE id = $3",
-    [f.name, f.colorHex, id],
+    "UPDATE class_types SET name = $1, color_hex = $2, icon = $3 WHERE id = $4",
+    [f.name, f.colorHex, f.icon, id],
   );
   return rowCount === 0 ? { error: "Άγνωστος τύπος μαθήματος." } : undefined;
 }

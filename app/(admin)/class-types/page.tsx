@@ -2,6 +2,7 @@ import { Pencil } from "lucide-react";
 import Link from "next/link";
 
 import { deleteClassType } from "@/app/actions/class-types";
+import { ClassTypeIcon } from "@/components/class-type-icon";
 import { DeleteButton } from "@/components/delete-button";
 import { buttonVariants } from "@/components/ui/button";
 import {
@@ -41,6 +42,7 @@ export default async function ClassTypesPage() {
               <TableRow>
                 <TableHead>Όνομα</TableHead>
                 <TableHead>Χρώμα</TableHead>
+                <TableHead>Εικονίδιο</TableHead>
                 <TableHead className="w-[60px] text-right">Ενέργειες</TableHead>
               </TableRow>
             </TableHeader>
@@ -57,6 +59,9 @@ export default async function ClassTypesPage() {
                       className="block h-4 w-12 rounded border"
                       style={{ backgroundColor: c.color_hex ?? "transparent" }}
                     />
+                  </TableCell>
+                  <TableCell style={{ color: c.color_hex ?? undefined }}>
+                    <ClassTypeIcon icon={c.icon} labelled />
                   </TableCell>
                   <TableCell className="w-[60px]">
                     <div className="flex items-start justify-end gap-1">
