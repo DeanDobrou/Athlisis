@@ -1,9 +1,8 @@
 import {
   Ban,
   CalendarPlus,
-  ChevronLeft,
-  ChevronRight,
   Copy,
+  Dumbbell,
   Pencil,
   Plus,
   RotateCcw,
@@ -17,7 +16,7 @@ import {
   restoreSessionAction,
 } from "@/app/actions/class-sessions";
 import { ActionButton } from "@/components/action-button";
-import { WeekPicker } from "@/components/week-picker";
+import { WeekNav } from "@/components/week-nav";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import {
@@ -41,6 +40,7 @@ import {
 import { requireAdmin } from "@/lib/session";
 import { DEFAULT_SLOT, nextFreeSlot, slotIndex } from "@/lib/slots";
 import { cn } from "@/lib/utils";
+import { wodName } from "@/lib/wod-text";
 
 export default async function SchedulePage({
   searchParams,
@@ -58,7 +58,6 @@ export default async function SchedulePage({
   const days = Array.from({ length: TRAINING_DAYS }, (_, i) =>
     addDays(monday, i),
   );
-  const friday = days[days.length - 1];
 
   const byDay = new Map<string, ClassSession[]>();
   for (const day of days) byDay.set(day, []);
@@ -69,29 +68,7 @@ export default async function SchedulePage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Πρόγραμμα</h1>
         <div className="flex flex-wrap items-start gap-2">
-          <Link
-            href={`/schedule?week=${addDays(monday, -7)}`}
-            className={buttonVariants({ variant: "outline", size: "icon" })}
-            aria-label="Προηγούμενη εβδομάδα"
-            title="Προηγούμενη εβδομάδα"
-          >
-            <ChevronLeft />
-          </Link>
-          <WeekPicker monday={monday} lastDay={friday} basePath="/schedule" />
-          <Link
-            href={`/schedule?week=${addDays(monday, 7)}`}
-            className={buttonVariants({ variant: "outline", size: "icon" })}
-            aria-label="Επόμενη εβδομάδα"
-            title="Επόμενη εβδομάδα"
-          >
-            <ChevronRight />
-          </Link>
-          <Link
-            href={`/schedule?week=${scheduleWeekStart(today)}`}
-            className={buttonVariants({ variant: "outline" })}
-          >
-            Τρέχουσα εβδομάδα
-          </Link>
+          <WeekNav monday={monday} basePath="/schedule" />
           <ActionButton
             action={copyLastWeek.bind(null, monday)}
             variant="outline"
@@ -222,6 +199,25 @@ export default async function SchedulePage({
                             <Badge variant="destructive">Ακυρωμένο</Badge>
                           )}
                         </div>
+
+                        {(s.wod || (s.status !== "cancelled" && !s.is_past)) && (
+                          <Link
+                            href={
+                              s.wod
+                                ? `/wods/${s.wod.id}/update?week=${monday}`
+                                : `/wods/create?session=${s.id}`
+                            }
+                            className="text-muted-foreground hover:text-foreground mt-2 flex items-center gap-1 text-xs"
+                          >
+                            <Dumbbell className="size-3 shrink-0" />
+                            <span className="truncate">
+                              {s.wod ? wodName(s.wod) : "Προσθήκη WOD"}
+                            </span>
+                            {s.wod && !s.wod.published && (
+                              <Badge variant="outline">Πρόχειρο</Badge>
+                            )}
+                          </Link>
+                        )}
 
                         {s.notes && (
                           <p className="text-muted-foreground mt-2 text-xs">

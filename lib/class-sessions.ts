@@ -27,6 +27,15 @@ export const DEFAULT_CAPACITY = 8;
 
 export type SessionType = Pick<ClassType, "id" | "name" | "color_hex" | "icon">;
 
+/** The WOD a class does, as staff see it: drafts too, with whether members can. */
+export type SessionWod = {
+  id: string;
+  title: string | null;
+  description: string;
+  time_cap_seconds: number | null;
+  published: boolean;
+};
+
 export type ClassSession = {
   id: string;
   day: string;
@@ -37,6 +46,7 @@ export type ClassSession = {
   notes: string | null;
   is_past: boolean;
   types: SessionType[];
+  wod: SessionWod | null;
 };
 
 /**
@@ -67,24 +77,32 @@ const COLUMNS = `s.id,
       ORDER BY t.name
     ) FILTER (WHERE t.id IS NOT NULL),
     '[]'
-  ) AS types`;
+  ) AS types,
+  (SELECT json_build_object(
+     'id', w.id::text, 'title', w.title, 'description', w.description,
+     'time_cap_seconds', w.time_cap_seconds,
+     'published', w.published_at IS NOT NULL
+   ) FROM wods w WHERE w.id = s.wod_id) AS wod`;
 
 const FROM = `FROM class_sessions s
   LEFT JOIN class_session_types st ON st.class_session_id = s.id
   LEFT JOIN class_types t ON t.id = st.class_type_id`;
 
-export type MemberClass = Omit<ClassSession, "notes"> & {
+export type MemberClass = Omit<ClassSession, "notes" | "wod"> & {
+  /** One of memberWods() in lib/wods.ts; null while the WOD is a draft. */
+  wod_id: string | null;
   booked: number;
   my_booking: { id: string; status: BookingStatus } | null;
 };
 
 /** How many whole months back a member's phone can page. */
-const MEMBER_HISTORY_MONTHS = 12;
+export const MEMBER_HISTORY_MONTHS = 12;
 
 /**
  * Every class from the 1st of the month a year before `today` onward, as a
  * member's phone shows it: how many places are taken, and the member's own
- * booking if they hold one. Staff notes and other members are left out.
+ * booking if they hold one. Staff notes, draft WODs and other members are left
+ * out.
  */
 export async function memberSchedule(
   userId: number,
@@ -94,6 +112,7 @@ export async function memberSchedule(
   const { rows } = await runner.query<MemberClass>(
     `SELECT c.id, c.day, c.start_time, c.end_time, c.capacity, c.status,
             c.is_past, c.types,
+            CASE WHEN (c.wod->>'published')::boolean THEN c.wod->>'id' END AS wod_id,
             (SELECT count(*)::int FROM bookings b
              WHERE b.class_session_id = c.id
                AND b.status IN ${HOLDS_A_PLACE}) AS booked,

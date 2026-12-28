@@ -13,6 +13,7 @@ const ID_LABELS: Record<string, string> = {
   schedule: "Μάθημα",
   plans: "Πακέτο",
   "class-types": "Τύπος μαθήματος",
+  wods: "WOD",
 };
 
 // ponytail: only these sections have a page at their id. The rest go straight

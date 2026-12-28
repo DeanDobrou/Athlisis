@@ -1,9 +1,5 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import Link from "next/link";
-
 import { BookingBoard } from "@/components/booking-board";
-import { WeekPicker } from "@/components/week-picker";
-import { buttonVariants } from "@/components/ui/button";
+import { WeekNav } from "@/components/week-nav";
 import { listSessionsForWeek, listWeekBookings } from "@/lib/class-sessions";
 import {
   addDays,
@@ -30,7 +26,6 @@ export default async function BookingsPage({
   const days = Array.from({ length: TRAINING_DAYS }, (_, i) =>
     addDays(monday, i),
   );
-  const friday = days[days.length - 1];
 
   const [classes, bookings, members] = await Promise.all([
     listSessionsForWeek(monday),
@@ -49,29 +44,7 @@ export default async function BookingsPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Κρατήσεις</h1>
         <div className="flex flex-wrap items-start gap-2">
-          <Link
-            href={`/bookings?week=${addDays(monday, -7)}`}
-            className={buttonVariants({ variant: "outline", size: "icon" })}
-            aria-label="Προηγούμενη εβδομάδα"
-            title="Προηγούμενη εβδομάδα"
-          >
-            <ChevronLeft />
-          </Link>
-          <WeekPicker monday={monday} lastDay={friday} basePath="/bookings" />
-          <Link
-            href={`/bookings?week=${addDays(monday, 7)}`}
-            className={buttonVariants({ variant: "outline", size: "icon" })}
-            aria-label="Επόμενη εβδομάδα"
-            title="Επόμενη εβδομάδα"
-          >
-            <ChevronRight />
-          </Link>
-          <Link
-            href={`/bookings?week=${scheduleWeekStart(today)}`}
-            className={buttonVariants({ variant: "outline" })}
-          >
-            Τρέχουσα εβδομάδα
-          </Link>
+          <WeekNav monday={monday} basePath="/bookings" />
         </div>
       </div>
 

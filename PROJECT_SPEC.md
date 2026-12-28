@@ -988,7 +988,7 @@ Cloudflare.
 | `db/migrations/002_booking_membership_belongs_to_member.sql` | a booking's membership is the booking member's own | applied |
 | `db/migrations/003_demo_admin.sql` | the admin `demo@admin.com` | applied |
 | `db/migrations/004_monthly_plan_unlimited.sql` | the 60 euro monthly plan has no visit limit | applied |
-| `db/migrations/011_wod_per_class.sql` | a class points at its WOD; a WOD has no date or type | done |
+| `db/migrations/011_wod_per_class.sql` | a class points at its WOD; a WOD has no date or type | applied |
 | `lib/db.ts` | single pool, `withTransaction`, `greekFold()` | done |
 | `lib/rules.ts` | the SQL every `lib` file shares: `HOLDS_A_PLACE`, `PAYING_ORDER`, `coversDate()`, `coversWithVisit()`, `owes()`, `membershipState()`, `periodEndsOn()` and the member lock `lockMemberOf()`; it imports nothing from `lib`, so no two files import each other to reach them | done |
 | `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8); `bookingCandidates()`, what booking each member into a class would do, for the phone's add sheet | done |
@@ -1001,7 +1001,13 @@ Cloudflare.
 | `app/(admin)/bookings/[id]/page.tsx` | Παρουσίες: one class's roll call | done |
 | `components/session-check-in.tsx` | the roll call: tick, all-present, Save and Πίσω | done |
 | `app/actions/bookings.ts` | book, cancel, move, and save a class's check-ins | done |
-| `components/week-picker.tsx` | week jumper shared by both week pages (`basePath`) | done |
+| `components/week-nav.tsx`, `components/week-picker.tsx` | the week controls shared by the schedule, the board and WODs (`basePath`) | done |
+| `lib/wods.ts` | WOD queries and writes: `createWod()` and `updateWod()` with the classes that do it, publish, delete (refused while a class does it), `listSpareWods()` for those no class does, and `memberWods()`, the published ones for the phone | done |
+| `lib/wod-text.ts` | how a WOD reads in a list: its name, the rest of its text, its time cap | done |
+| `app/actions/wods.ts` | thin Server Actions over `lib/wods.ts` | done |
+| `app/(admin)/wods/*` | the week's WODs by day with the classes that do each; create and update. `create?session=` writes one for that class alone, starting from the one it does now | done |
+| `components/wod-form.tsx` | shared create/update form: the text, time cap, the week's classes to tick, draft or published | done |
+| `scripts/check-wods.mts` | `npm run check:wods`: the WOD writes, and that members never get a draft | done |
 | `components/action-button.tsx` | every one-click action (copy, cancel or restore a class, welcome email, delete): runs it, asks first when told to, toasts the error or notice | done |
 | `scripts/migrate.mjs` | migration runner (`--dry-run`) | done |
 | `app/api/health/route.ts` | connectivity smoke test | done |
@@ -1107,8 +1113,10 @@ editor SQL formatter reflows this file on save and mangles both otherwise.
    `lib/bookings.ts`, checked by `npm run check:bookings`. No schema change was
    needed - `checked_in` and `checked_in_at` have been there since `001`.
    Member self-check-in deferred, and so is marking a no-show
-7. WODs - write one and tick the classes that do it, change it for a single
-   class, publish, show on the schedule
+7. **Done on the web** - **WODs.** Write one and tick the classes that do it,
+   change it for a single class, publish, show on the schedule; checked by
+   `npm run check:wods`. `/api/sync` sends the published ones as `wods`, each
+   once, and every class its `wod_id`. The member's screen in the app is next
 
 **Then:** mobile app (Expo) → pull sync → scores + leaderboard (brings push sync with them) → push notifications → benchmarks.
 

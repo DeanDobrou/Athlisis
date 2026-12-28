@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { memberSchedule } from "@/lib/class-sessions";
 import { getMember } from "@/lib/members";
 import { memberMemberships } from "@/lib/memberships";
+import { memberWods } from "@/lib/wods";
 
 /**
  * Everything the app shows, rebuilt on each request. Answers 304 with no body
@@ -14,12 +15,13 @@ export async function GET(request: Request) {
   const session = await requireUser(request);
   if (!session) return signedOut();
 
-  const [classes, memberships, profile] = await Promise.all([
+  const [classes, wods, memberships, profile] = await Promise.all([
     memberSchedule(session.userId),
+    memberWods(),
     memberMemberships(session.userId),
     getMember(String(session.userId)),
   ]);
-  const body = JSON.stringify({ classes, memberships, profile });
+  const body = JSON.stringify({ classes, wods, memberships, profile });
   const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
   const headers = { ETag: etag, "Cache-Control": "private, no-cache" };
 

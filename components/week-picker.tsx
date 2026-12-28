@@ -14,6 +14,9 @@ import {
 } from "@/components/ui/popover";
 import { formatDate, weekStart } from "@/lib/gym-time";
 
+/** The pages that show one week, named by ?week=. */
+export type WeekPath = "/schedule" | "/bookings" | "/wods";
+
 export function WeekPicker({
   monday,
   lastDay,
@@ -21,7 +24,7 @@ export function WeekPicker({
 }: {
   monday: string;
   lastDay: string;
-  basePath: "/schedule" | "/bookings";
+  basePath: WeekPath;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
