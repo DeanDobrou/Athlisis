@@ -90,7 +90,7 @@ export async function updateClassType(
   return rowCount === 0 ? { error: "Άγνωστος τύπος μαθήματος." } : undefined;
 }
 
-/** Deletes a class type no class or WOD uses, or says why not. */
+/** Deletes a class type no class uses, or says why not. */
 export async function deleteClassType(
   id: number,
 ): Promise<FormError | undefined> {
@@ -104,7 +104,7 @@ export async function deleteClassType(
     if (hasPgCode(err, "23503")) {
       return {
         error:
-          "Ο τύπος μαθήματος χρησιμοποιείται σε μαθήματα ή WOD και δεν μπορεί να διαγραφεί.",
+          "Ο τύπος μαθήματος χρησιμοποιείται σε μαθήματα και δεν μπορεί να διαγραφεί.",
       };
     }
     throw err;

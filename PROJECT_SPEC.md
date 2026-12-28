@@ -91,10 +91,10 @@ while only staff book, from the web, so it lands with member self-booking (§8).
 | 2 | `plans` | membership products; `one_time` + `visits` = visit pack |
 | 3 | `memberships` | user ↔ plan *and* the money for that period (§8); several per user |
 | 4 | `class_types` | training modalities such as Metcon and Engine (seeded) |
-| 5 | `class_sessions` | a concrete class on the calendar |
+| 5 | `class_sessions` | a concrete class on the calendar, and the WOD it does |
 | 6 | `class_session_types` | which modalities a class is; one class can be several |
 | 7 | `bookings` | user ↔ session, status lifecycle + the membership that paid |
-| 8 | `wods` | programmed workout for a date; `published_at` = draft/live |
+| 8 | `wods` | a programmed workout, shared by the classes that do it; `published_at` = draft/live |
 
 Still to land: `settings` (one row, with member self-booking) and `closures`
 (§8).
@@ -137,6 +137,9 @@ After the squash:
 - `004_monthly_plan_unlimited.sql` removes the visit limit from the 60 euro
   monthly plan and from the memberships still running on it. The only limit
   left is one class a day.
+- `011_wod_per_class.sql` adds `class_sessions.wod_id` and drops
+  `wods.wod_date` and `wods.class_type_id`, with the rule of one WOD per date
+  and type. See "The class points at its WOD" below.
 
 **Deferred to post-MVP: `wod_scores`.** Scores, the leaderboard and benchmarks
 are out of the MVP, so the table was dropped rather than left empty. The design
@@ -169,6 +172,15 @@ work is not lost - see "Scores, when they return" below.
   `class_types` carry `deleted_at` and are never hard-deleted. `GET /sync?since=`
   can say "this row changed" but has no way to say "this row is gone", so a
   hard delete would linger on every device forever.
+- **The class points at its WOD** (`class_sessions.wod_id`), and nothing limits
+  which. On a Wednesday the 17:00, 18:00 and 20:00 Metcon classes may share one
+  WOD while the 19:00 Metcon + Weightlifting has its own, and the coach may
+  still change the 20:00 one after seeing who signed up. Changing it for one
+  class copies the WOD and points that class at the copy; editing a shared WOD
+  changes it for every class on it. `NULL` = no workout yet, which is how every
+  class starts, copied ones included. A WOD holds no date or type of its own:
+  the class has both, and a second copy would only be free to disagree. A class
+  of two types has one WOD, with both parts in its text.
 - **`wods.published_at`** gives admins draft programming ahead of time.
 - **All timestamps `TIMESTAMPTZ`, stored UTC**, rendered in `GYM_TIMEZONE`.
   Cheap discipline now, miserable to retrofit.
@@ -196,6 +208,8 @@ rather than re-litigated:
   showing even with no score to compare it against.
 - **Unique (wod, user)**, and **no `ON DELETE CASCADE` from `wods`** - deleting
   a programmed WOD must not destroy logged results that devices have synced.
+  Classes that share a WOD therefore share a leaderboard, and a class whose
+  workout was changed gets its own.
 - **`client_uuid`** makes offline score sync idempotent (see §7).
 - **Still open when this lands:** a `score_type = 'none'` WOD collides with a
   "no score row without a score" CHECK. If attendance-with-no-result should be
@@ -974,6 +988,7 @@ Cloudflare.
 | `db/migrations/002_booking_membership_belongs_to_member.sql` | a booking's membership is the booking member's own | applied |
 | `db/migrations/003_demo_admin.sql` | the admin `demo@admin.com` | applied |
 | `db/migrations/004_monthly_plan_unlimited.sql` | the 60 euro monthly plan has no visit limit | applied |
+| `db/migrations/011_wod_per_class.sql` | a class points at its WOD; a WOD has no date or type | done |
 | `lib/db.ts` | single pool, `withTransaction`, `greekFold()` | done |
 | `lib/rules.ts` | the SQL every `lib` file shares: `HOLDS_A_PLACE`, `PAYING_ORDER`, `coversDate()`, `coversWithVisit()`, `owes()`, `membershipState()`, `periodEndsOn()` and the member lock `lockMemberOf()`; it imports nothing from `lib`, so no two files import each other to reach them | done |
 | `lib/bookings.ts` | booking rules: book, cancel, move, check in, void an unpaid membership (§8); `bookingCandidates()`, what booking each member into a class would do, for the phone's add sheet | done |
@@ -1092,7 +1107,8 @@ editor SQL formatter reflows this file on save and mangles both otherwise.
    `lib/bookings.ts`, checked by `npm run check:bookings`. No schema change was
    needed - `checked_in` and `checked_in_at` have been there since `001`.
    Member self-check-in deferred, and so is marking a no-show
-7. WODs - program, publish, show on the schedule
+7. WODs - write one and tick the classes that do it, change it for a single
+   class, publish, show on the schedule
 
 **Then:** mobile app (Expo) → pull sync → scores + leaderboard (brings push sync with them) → push notifications → benchmarks.
 
